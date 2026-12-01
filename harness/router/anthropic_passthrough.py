@@ -103,6 +103,61 @@ def rewrite_max_tokens(body: dict):
     return orig_i, effective
 
 
+def fold_system_messages(body: dict) -> int:
+    """Move every role:"system" entry in `messages` into the top-level `system`, in order.
+
+    Claude Code (2026-11) sends a role:"system" message SECOND in `messages`. The Anthropic API
+    accepts it; Ollama's /v1/messages passes it to the chat template, and Mistral Small 4's
+    template (tier 2.5 since 2026-11-07) rejects any system message that is not first:
+    "Only user, assistant and tool roles are supported, got system" -> HTTP 500 on EVERY turn.
+    gpt-oss tolerated it. Measured 2026-11-17: the same body with that message folded returns 200.
+    The same template also requires strict user/assistant alternation ("conversation roles must
+    alternate"), so adjacent same-role messages are merged, whether a fold produced them
+    (user, system, user) or the client sent them (Claude Code's tool-less side calls arrive as
+    [user, user]; measured 2026-11-17, 500 on every one).
+    Returns the number of changes: messages folded plus messages merged (0 = body untouched).
+    """
+    msgs = body.get("messages")
+    if not isinstance(msgs, list):
+        return 0
+    moved = [m for m in msgs if isinstance(m, dict) and m.get("role") == "system"]
+    if moved:
+        sysf = body.get("system")
+        if sysf is None:
+            blocks = []
+        elif isinstance(sysf, str):
+            blocks = [{"type": "text", "text": sysf}] if sysf else []
+        else:
+            blocks = list(sysf)
+        for m in moved:
+            c = m.get("content")
+            if isinstance(c, str):
+                if c:
+                    blocks.append({"type": "text", "text": c})
+            elif isinstance(c, list):
+                for blk in c:
+                    if isinstance(blk, dict) and blk.get("type") == "text":
+                        blocks.append({"type": "text", "text": blk.get("text") or ""})
+        body["system"] = blocks
+    rest = [m for m in msgs if not (isinstance(m, dict) and m.get("role") == "system")]
+    merged, n_merged = [], 0
+    for m in rest:
+        if merged and isinstance(m, dict) and isinstance(merged[-1], dict) and merged[-1].get("role") == m.get("role"):
+            merged[-1] = {**merged[-1], "content": _as_blocks(merged[-1].get("content")) + _as_blocks(m.get("content"))}
+            n_merged += 1
+        else:
+            merged.append(m)
+    if moved or n_merged:
+        body["messages"] = merged
+    return len(moved) + n_merged
+
+
+def _as_blocks(c) -> list:
+    if isinstance(c, list):
+        return list(c)
+    return [{"type": "text", "text": c}] if isinstance(c, str) and c else []
+
+
 def _text_len(resp: dict) -> int:
     n = 0
     for blk in resp.get("content") or []:
@@ -152,6 +207,9 @@ async def handle(request, body: dict, stream: bool):
     url = base + "/v1/messages"
 
     orig, eff = rewrite_max_tokens(body)
+    folded = fold_system_messages(body)
+    if folded:
+        log.info("PASSTHROUGH normalized roles for a strict template: %d change(s)", folded)
     body["model"] = model
     headers = _fwd_headers(request)
 

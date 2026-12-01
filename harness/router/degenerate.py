@@ -160,6 +160,21 @@ def wedge_reason(text, usage=None, has_tool_calls=False, empty_is_wedged=False,
         # sends, so it returns untouched. finish_reason is the only signal left, and
         # ollama.py:765 already puts it on the shaped response.
         #
+        # CORRECTED 2026-10-31, and the correction is the whole point of the
+        # stream repair. "The coalescer cannot catch this one ... the failing
+        # shape is empty content AND empty thinking" holds on the NON-STREAMING
+        # path only. Measured against qwen3.5-4b-32k on Hearth :11434: content
+        # 0 B with message.thinking 800 B and 2,178 B over two runs,
+        # done_reason "stop", 218 and 666 tokens billed -- thinking NON-empty,
+        # and it wedged regardless, because _stream_ollama_native_chat read only
+        # message.content and dropped the field the coalescer needs. So the
+        # sentence above described a property of the module without naming the
+        # path it held on, and that is why this read as already-handled while
+        # Lane C died of it. ONE SYMPTOM, TWO DEFECTS: the 2026-10-06 shape
+        # really was "length" and its exemption below is untouched; the
+        # stream-side drop is fixed in backends/ollama.py and owned by
+        # tests/test_stream_reasoning_promotion.py.
+        #
         # Scope is the empty body ONLY. Per the streaming comment, "a NON-empty degenerate
         # body is not excused by 'length'" -- the arms below are unchanged and still refuse
         # reserved-token, repetition and token-contradiction output whatever finish_reason
@@ -170,8 +185,14 @@ def wedge_reason(text, usage=None, has_tool_calls=False, empty_is_wedged=False,
         claim = "and claimed %d generated tokens" % n if n else "with no token claim"
         if n == 0:
             claim = "and claimed 0 generated tokens"
-        return ("backend returned NO content at all (0 chars) %s -- "
-                "nothing was generated (wedged instance)" % claim)
+        # 2026-10-31: this used to end "nothing was generated (wedged instance)"
+        # -- in the same sentence that reports N generated tokens, which is false
+        # whenever N > 0 and sent a reader after a wedge that was not there. The
+        # refusal is unchanged; only the claim about what happened upstream is.
+        return ("backend returned NO content at all (0 chars) %s -- neither content "
+                "nor a tool call reached the caller (wedged instance, or an "
+                "all-reasoning reply whose side channel did not survive the path)"
+                % claim)
 
     # Name WHICH arm fired. Reporting "reserved-token / repetition (0% reserved)" for a
     # repetition trip is accurate but reads as a contradiction at 3am.

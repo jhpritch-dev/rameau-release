@@ -124,6 +124,7 @@ import anthropic_passthrough  # signed packet 2026-08-26: Anthropic-native lane 
 from backends.anthropic import anthropic_chat_completion
 from backends.openai_compat import openai_compat_chat_completion
 import egress_guard  # CIRCUIT-BREAKER-SANITIZE-CASCADE: cloud-egress breaker + reversible sanitizer
+import privacy_filter  # C169: egress hold for cascade-routed requests (private material / X-Bifrost-Egress: local)
 from strategies import (two_pass_stream, select_local_tier, pipeline_stream,
                         select_pipeline_stages, fanout_stream,
                         select_fanout_config, collect_sse,
@@ -175,6 +176,15 @@ def _air_gapped() -> bool:
     if settings.current_mode in (OperatingMode.JARVIS_OFFLINE, OperatingMode.WORKSHOP_OFFLINE):
         return True
     return _AIR_GAPPED
+
+
+def _cloud_tier(tier_value: str) -> bool:
+    """C170 (2026-11-23): the tier leaves the fleet. A `3-*` tier (egress_guard.is_cloud_tier_value) OR one flagged
+    escalation_only. Air-gap and the cloud breaker used escalation_only ALONE, and the free OpenRouter tiers
+    (3-synthesis, 3-coder-super, 3-reasoning, 3-vision, 3-lite-free) carry no such flag -- so an air-gapped router still
+    put them in COMPLEX cascades and an OPEN breaker kept sending to them. The flag still means what v117 made it mean
+    (ordering: escalation tiers go after the rest); it just no longer answers "is this cloud"."""
+    return egress_guard.is_cloud_tier_value(tier_value) or _tier_escalation_only(tier_value)
 
 
 def _tier_escalation_only(tier_value: str) -> bool:
@@ -300,6 +310,7 @@ from npu_classifier_shadow import (
 import sqlite3
 import numpy as np
 from routing_cache import RoutingCache, compute_config_version
+import stream_collapse as _stream_collapse  # C179 (R83): tools-payload stream-collapse, env-gated, OFF by default
 from telemetry import TELEMETRY_DB
 from config import classifier_config
 from reasoning_coalesce import coalesce_reasoning_into_content  # v129 fix empty-content for thinking models
@@ -1246,6 +1257,40 @@ _FREE_BUDGET_TIERS = {
     # budget substitute that role's candidate models; this tier is direct-address to one model.
     "3-glm52": None,
 }
+
+# C187 (2026-11-27): a caller's OpenRouter `reasoning` object, passed through PER REQUEST. Measured 2026-11-27 on
+# 3-lite-free (V4 probe, n=3 per arm): {"max_tokens": 4096} binds (reasoning 4,095 tokens each call) and
+# {"effort": "none"} is honored (reasoning 0) -- the 09-07 "effort is not honored" finding covered low/high only.
+# The operator knob BIFROST_OR_REASONING is fleet-wide (every _FREE_BUDGET_TIERS tier, lane O included); this lets
+# ONE caller choose for its own request. Only a whitelisted shape is forwarded, rebuilt key by key, so a caller can
+# never inject other fields into the provider payload. Anything else -> None: the request proceeds exactly as if the
+# field were absent, and a warning names what was refused.
+_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def _clean_reasoning(value, max_tokens=None):
+    """The validated `reasoning` dict to forward, or None (absent or refused)."""
+    if value is None:
+        return None
+    out: dict = {}
+    ok = (isinstance(value, dict) and bool(value)
+          and set(value) <= {"effort", "max_tokens", "enabled", "exclude"}
+          and not ("effort" in value and "max_tokens" in value))
+    if ok and "effort" in value:
+        ok = value["effort"] in _REASONING_EFFORTS
+        out["effort"] = value["effort"]
+    if ok and "max_tokens" in value:
+        n = value["max_tokens"]
+        ok = type(n) is int and n > 0 and (type(max_tokens) is not int or n < max_tokens)
+        out["max_tokens"] = n
+    for k in ("enabled", "exclude"):
+        if ok and k in value:
+            ok = type(value[k]) is bool
+            out[k] = value[k]
+    if not ok:
+        log.warning("C187: request `reasoning` ignored -- not an accepted shape: %s", str(value)[:120])
+        return None
+    return out
 # Counting is ALWAYS on. Refusing is opt-in: adding a new failure path to a live request
 # path is a bigger risk than the budget it protects, and measured demand (busiest cloud
 # day ever = 46 requests) is ~20x under the cap.
@@ -1292,6 +1337,8 @@ async def dispatch_to_tier(
     caller_thinking: bool = False,
     tools: list | None = None,
     tool_choice: str | dict | None = None,
+    caller_reasoning: dict | None = None,
+    caller_think_off: bool = False,
 ) -> dict | AsyncIterator[str]:
     """Dispatch a request to a specific tier's backend."""
     backend = get_tier_backends().get(tier) or TIER_BACKENDS[tier]
@@ -1350,6 +1397,59 @@ async def dispatch_to_tier(
         _think: bool | None = None
         if _caps.get("thinking", False):
             _think = bool(caller_thinking)
+        else:
+            # 2026-10-28 (N1). capabilities.thinking FALSE means "we do not
+            # want thinking on this tier", and OMITTING the parameter does not
+            # deliver that: a thinking-capable model then reasons by default.
+            # Measured on tier 2 (gemma4, capabilities.thinking false): 6.8s,
+            # 0 chars of content and 948 of thinking on a one-sentence prompt;
+            # with think=False, 2.0s and 282 chars of content.
+            #
+            # Safe for tiers whose model has no thinking mode: measured the
+            # same day on granite-4.1-8b-tekken (capabilities [tools]) --
+            # think=False gave done=True, reason=stop, content "OK".
+            #
+            # EXCEPT gpt-oss/harmony, which cannot switch reasoning off:
+            # think=False together with format= returns 200 with content ""
+            # AND thinking "" (recorded 2026-09-11, five arms). Tier
+            # 2_panel_oss20b (bifrost-panel-gpt-oss-20b-16k) is that model and
+            # KEEPS the omission. C179 (R35): tiers 2.5 and 2.5-solo were gpt-oss
+            # when this was written; they now serve ms4-igor-65k (Mistral Small 4),
+            # so they DO get think=False -- measured inert on Small 4 (think:false
+            # ignored, think:true a 400; QUEUE 2026-11-07 item 10).
+            #
+            # Derived from the tier's own model string, not a hand-typed tier
+            # list, and FAILS SAFE: an empty lookup leaves _think as None, so
+            # behavior is unchanged.
+            try:
+                _b = get_tier_backends().get(tier) or {}
+                _mdl = str(_b.get("model") or _b.get("active_model") or "")
+            except Exception:
+                _mdl = ""
+            if _mdl and "gpt-oss" not in _mdl:
+                _think = False
+        # C165/C205. Some reasoning models cannot switch reasoning off through think=False
+        # alone: their chat template prefills <think>, so with think=False they reason anyway
+        # and ollama, told not to parse, returns the reasoning INSIDE content ending
+        # '</think>'. With think omitted the reasoning arrives in message.thinking and content
+        # is the answer. Name such models (substrings of the tier's model string, matched
+        # case-insensitively) in BIFROST_THINK_OMIT_MODELS -- e.g. "mellum", measured on a
+        # Mellum build whose template prefilled <think>. Default empty: every tier gets think=False.
+        # For a listed model the router's own DEFAULT (no "thinking" field) omits think;
+        # an EXPLICIT caller "thinking": false still reaches the model as think=False
+        # (C205), for templates that have been fixed to honor it. Fails safe on a lookup
+        # error (think stays False).
+        if _think is False and not caller_think_off:
+            _omit = [s.strip().lower() for s in
+                     os.environ.get("BIFROST_THINK_OMIT_MODELS", "").split(",") if s.strip()]
+            if _omit:
+                try:
+                    _b2 = get_tier_backends().get(tier) or {}
+                    _m2 = str(_b2.get("model") or _b2.get("active_model") or "").lower()
+                except Exception:
+                    _m2 = ""
+                if _m2 and any(s in _m2 for s in _omit):
+                    _think = None
         return await ollama_chat_completion(
             messages=messages,
             tier=tier,
@@ -1399,7 +1499,7 @@ async def dispatch_to_tier(
         if _get_free_budget is not None and tier.value in _FREE_BUDGET_TIERS:
             _fb = _get_free_budget()
         _fb_t0 = time.time()
-        # v475 REASONING-CONTROL (Ceremony 98): parity with the reasoning suppression the
+        # v477 REASONING-CONTROL (Ceremony 98; this comment said v475, a different image): parity with the reasoning suppression the
         # ollama (think=False) and llama_server (enable_thinking=False) branches already
         # perform -- this branch had none, and every tier in _FREE_BUDGET_TIERS is an
         # OpenRouter reasoning model. Measured 2026-09-07, n=10/arm, round-robin
@@ -1417,11 +1517,16 @@ async def dispatch_to_tier(
         # today's request. So this edit is behavior-neutral until a value is chosen, and
         # the value can be changed or removed without a build. Starter preset: 512.
         #
-        # NOT a request passthrough: the HTTP edge pulls named body keys only, so a
-        # caller-supplied `reasoning` key never reaches here. This is an OPERATOR knob.
+        # The env knob is an OPERATOR setting. Until C187 a caller-supplied `reasoning` key never reached here;
+        # since C187 a VALIDATED one does (_clean_reasoning, read at the chat_completions edge) and wins.
         # (NO-GO doc PENDING-openai-compat-reasoning-2026-09-09.md, section 4 table.)
         _reasoning_extra: dict = {}
-        if (not caller_thinking) and tier.value in _FREE_BUDGET_TIERS:
+        if caller_reasoning is not None and backend.get("provider") != "openrouter":
+            log.info("C187: caller reasoning ignored -- tier %s is not an OpenRouter tier", tier.value)
+        if caller_reasoning is not None and backend.get("provider") == "openrouter":
+            _reasoning_extra["reasoning"] = dict(caller_reasoning)   # C187: the caller beats the operator knob
+            log.info("C187: caller reasoning %s -> tier %s", caller_reasoning, tier.value)
+        elif (not caller_thinking) and tier.value in _FREE_BUDGET_TIERS:
             _or_reasoning = os.getenv("BIFROST_OR_REASONING", "").strip()
             if _or_reasoning:
                 # "512" -> {"max_tokens": 512} ; "low"/"medium"/"high" -> {"effort": ...}
@@ -1851,12 +1956,33 @@ async def anthropic_messages(request: Request):
     # path uses. Default-closed -> no-op until 3 consecutive cloud failures.
     if not egress_guard.CLOUD_BREAKER.allow_cloud():
         _pre_n = len(cascade)
-        cascade = [t for t in cascade if not _tier_escalation_only(t.value)]
+        cascade = [t for t in cascade if not _cloud_tier(t.value)]   # C170: every cloud tier
         if len(cascade) != _pre_n:
             log.warning(
                 f"CLOUD_BREAKER {egress_guard.CLOUD_BREAKER.state}: /v1/messages dropped "
                 f"{_pre_n - len(cascade)} escalation tier(s) from cascade (fail-fast to local)"
             )
+
+    # C170 (2026-11-23): /v1/messages had NO air-gap step at all (only the chat path had the v117 split), and it is
+    # always cascade-routed, so it gets the same egress hold as chat_completions (privacy_filter: private material or
+    # X-Bifrost-Egress: local drops every cloud tier; exempt sources skip the material check). Logged, not recorded:
+    # this path writes no routing_decisions row.
+    if _air_gapped():
+        _pre_n = len(cascade)
+        cascade = [t for t in cascade if not _cloud_tier(t.value)]
+        if len(cascade) != _pre_n:
+            log.info(f"C170 AIR_GAPPED: /v1/messages omitted {_pre_n - len(cascade)} cloud tier(s)")
+    _m_src = request.headers.get("X-Bifrost-Source", "").strip().lower()
+    if not _m_src:
+        _m_ua = request.headers.get("User-Agent", "").strip()
+        _m_tok = re.sub(r"[^a-z0-9._-]", "", _m_ua.split("/")[0].strip().lower())[:24]
+        _m_src = ("ua:" + _m_tok) if _m_tok else "unlabeled"
+    _m_hold = privacy_filter.egress_decision(messages, _m_src, request.headers.get("X-Bifrost-Egress"))
+    if _m_hold:
+        _pre_n = len(cascade)
+        cascade = [t for t in cascade if not _cloud_tier(t.value)]
+        log.info(f"C170 EGRESS_HOLD {_m_hold}: /v1/messages dropped {_pre_n - len(cascade)} cloud tier(s); "
+                 f"band={band.value} source={_m_src}")
 
     if not cascade:
         return JSONResponse(
@@ -2110,6 +2236,8 @@ async def chat_completions(request: Request):
     max_tokens = body.get("max_tokens")
     model_hint = body.get("model", "")
     caller_thinking = bool(body.get("thinking", False))
+    caller_reasoning = _clean_reasoning(body.get("reasoning"), max_tokens)   # C187
+    caller_think_off = body.get("thinking") is False   # C205: explicit JSON false only; absent/other -> False
     # v114: tools passthrough â€” propagate OpenAI tool-calling fields.
     # Phase 0 capability matrix: all backends accept tools without erroring;
     # pure passthrough. Anthropic backend (Tier 3 cloud) currently drops
@@ -2466,7 +2594,30 @@ async def chat_completions(request: Request):
                          "content": (messages[0].get("content", "") + "\n\n"
                                      + _today_line)}] + messages[1:]
         else:
-            messages = [{"role": "system", "content": _today_line}] + messages
+            # 2026-11-07: prepending a SYSTEM message here DISPLACED the serving
+            # model's baked Modelfile SYSTEM -- ollama uses a request-supplied system
+            # message INSTEAD of the baked one, it does not merge them. Measured on
+            # tier 2, whose gemma4 carries a 787-char baked OUTPUT CONTRACT: this
+            # injection took the prompt from 4194 to 4064 tokens, the contract gone and
+            # one date line in its place, on every prompt the detector fired on.
+            # Appending to the LAST user message carries the date without displacing
+            # anything, on every tier and every model. Same idiom the KB_RAG enrichment
+            # below already uses, and it is what this block's own comment asks for --
+            # "so a caller's own prompt still leads". The for/else keeps the old
+            # behavior for a message list with no user turn at all, so nothing that
+            # worked before can stop working.
+            messages = list(messages)
+            for _dix in range(len(messages) - 1, -1, -1):
+                if (isinstance(messages[_dix], dict)
+                        and messages[_dix].get("role") == "user"):
+                    messages[_dix] = {
+                        **messages[_dix],
+                        "content": (flatten_content(messages[_dix].get("content", ""))
+                                    + "\n\n" + _today_line),
+                    }
+                    break
+            else:
+                messages = [{"role": "system", "content": _today_line}] + messages
         # Logged, not silent: verifying this by the ABSENCE of an effect would make a working
         # guard and a broken one look identical.
         log.info("DATE_IN_PROMPT: injected for time-sensitive prompt")
@@ -2553,10 +2704,11 @@ async def chat_completions(request: Request):
     _es_task = asyncio.create_task(_embed_shadow(user_prompt, classification.band))
     _embed_shadow_tasks.add(_es_task)
     _es_task.add_done_callback(_embed_shadow_tasks.discard)
+    _c171_hold = None
     if _tier_override is not None:
         # v117: direct address â€” honor explicit caller intent except when AIR_GAPPED + escalation_only.
-        if _air_gapped() and _tier_escalation_only(_tier_override.value):
-            log.warning(f"v117 AIR_GAPPED_BLOCK: direct address to {_tier_override.value} (escalation_only) refused")
+        if _air_gapped() and _cloud_tier(_tier_override.value):   # C170: any cloud tier, not only escalation_only
+            log.warning(f"v117 AIR_GAPPED_BLOCK: direct address to {_tier_override.value} (cloud) refused")
             _record_declared_failure("REFUSED", "refused_air_gapped", [_tier_override.value])
             return JSONResponse(
                 status_code=503,
@@ -2568,6 +2720,27 @@ async def chat_completions(request: Request):
             )
         band = ComplexityBand.COMPLEX  # nominal band for telemetry
         cascade = [_tier_override]
+        # C171 (2026-11-23) -- the egress hold reaches DIRECT addresses to a cloud tier. John: "extend
+        # the filter". Same decision as C169 (exempt sources pass; X-Bifrost-Egress: local holds), plus
+        # the explicit override X-Bifrost-Egress: cloud ("I mean it"), which only a direct address honours.
+        # A hold REROUTES to the classified band's local cascade -- the same outcome C169 gives a
+        # cascade-routed request -- so automation keeps working, locally; it is not refused.
+        if egress_guard.is_cloud_tier_value(_tier_override.value) and (
+                (request.headers.get("X-Bifrost-Egress") or "").strip().lower() != "cloud"):
+            _c171_hold = privacy_filter.egress_decision(
+                messages, _source, request.headers.get("X-Bifrost-Egress"))
+            if _c171_hold:
+                band = classification.band
+                cascade = [t for t in get_cascade(band) if not _cloud_tier(t.value)]
+                log.info(f"C171 EGRESS_HOLD {_c171_hold}: direct address to {_tier_override.value} "
+                         f"rerouted local; band={band.value} source={_source} local_tiers={len(cascade)}")
+                if not cascade:
+                    _record_declared_failure("REFUSED", "refused_egress_hold", [_tier_override.value], band.value)
+                    return JSONResponse(
+                        status_code=503,
+                        content={"error": "egress_hold_no_local_tier", "band": band.value,
+                                 "hold": _c171_hold.split(":")[0]},
+                    )
     else:
         band = classification.band
         _raw_cascade = get_cascade(band)
@@ -2577,9 +2750,11 @@ async def chat_completions(request: Request):
         _non_esc = [t for t in _raw_cascade if not _tier_escalation_only(t.value)]
         _esc = [t for t in _raw_cascade if _tier_escalation_only(t.value)]
         if _air_gapped():
-            cascade = _non_esc
-            if _esc:
-                log.info(f"v117 AIR_GAPPED: omitting {len(_esc)} escalation_only tiers from cascade: {[t.value for t in _esc]}")
+            # C170: _non_esc still held the un-flagged free cloud tiers (3-synthesis, 3-coder-super in COMPLEX).
+            cascade = [t for t in _non_esc if not _cloud_tier(t.value)]
+            _omitted = [t.value for t in _raw_cascade if t not in cascade]
+            if _omitted:
+                log.info(f"v117 AIR_GAPPED: omitting {len(_omitted)} cloud tiers from cascade: {_omitted}")
         else:
             cascade = _non_esc + _esc
             # v162: T3 capability-affinity. Prepend an ACTIVE cloud tier as the
@@ -2605,12 +2780,36 @@ async def chat_completions(request: Request):
     # (operator intent wins). A cooldown later permits one half-open probe.
     if not _tier_override and not egress_guard.CLOUD_BREAKER.allow_cloud():
         _pre_n = len(cascade)
-        cascade = [t for t in cascade if not _tier_escalation_only(t.value)]
+        cascade = [t for t in cascade if not _cloud_tier(t.value)]   # C170: every cloud tier
         if len(cascade) != _pre_n:
             log.warning(
                 f"CLOUD_BREAKER {egress_guard.CLOUD_BREAKER.state}: dropped "
                 f"{_pre_n - len(cascade)} escalation tier(s) from cascade (fail-fast to local)"
             )
+
+    # C169 (2026-11-23) -- EGRESS HOLD for cascade-routed requests. John: "Build a privacy filter
+    # for AUTO sends, leave it off for Converse". Drops EVERY cloud (3-*) tier -- not only the
+    # escalation_only ones the breaker drops: 3-synthesis is not escalation_only, so keying on that
+    # flag would leave the FRONTIER affinity tier in place. Two triggers (privacy_filter.egress_decision):
+    #   X-Bifrost-Egress: local  -> the caller directs local ("unless otherwise directed"); any source.
+    #   private material found   -> unless the source is exempt (default: converse, ua:mozilla).
+    # A direct address (_tier_override) is decided above (C171); its hold is carried into telemetry here.
+    _egress_hold = _c171_hold
+    if _tier_override is None:
+        _egress_hold = privacy_filter.egress_decision(
+            messages, _source, request.headers.get("X-Bifrost-Egress"))
+        if _egress_hold:
+            _pre_n = len(cascade)
+            cascade = [t for t in cascade if not egress_guard.is_cloud_tier_value(t.value)]
+            log.info(f"C169 EGRESS_HOLD {_egress_hold}: dropped {_pre_n - len(cascade)} cloud tier(s); "
+                     f"band={band.value} source={_source}")
+            if not cascade:
+                _record_declared_failure("REFUSED", "refused_egress_hold", [], band.value)
+                return JSONResponse(
+                    status_code=503,
+                    content={"error": "egress_hold_no_local_tier", "band": band.value,
+                             "hold": _egress_hold.split(":")[0]},
+                )
 
     # Phase 0b -- tool-aware reroute guard. A tools-bearing request must not land
     # on a KNOWN tool_calls=false target (e.g. gemma4). Re-resolve within the band
@@ -2711,6 +2910,9 @@ async def chat_completions(request: Request):
             fallback_reason=_routing_td.get("fallback_reason"),
             agreed=_routing_td.get("agreed"),
             tokens_in=len(user_prompt.split()),
+            # C169: why cloud tiers were removed from this request's cascade, if they were
+            # ('directed:local' | 'privacy:<KINDS>'); None = not held.
+            egress_hold=_egress_hold,
         )
         _tt = asyncio.create_task(write_routing_decision(_rd))
         _telemetry_tasks.add(_tt)
@@ -3168,6 +3370,14 @@ async def chat_completions(request: Request):
 
     # --- INTERACTIVE strategy ---
     last_error = None
+    # C179 (R83, John 2026-11-21: "threshold as an env var like SERVE_BANDS"). A streaming
+    # request whose tools array exceeds BIFROST_STREAM_COLLAPSE_TOOLS_BYTES is dispatched
+    # upstream NON-streaming and its one completion is re-emitted as SSE at the return below.
+    # Unset = OFF = the pre-C179 behavior. Basis and limits: stream_collapse.py docstring.
+    _collapse, _collapse_bytes, _collapse_limit = _stream_collapse.decide(stream, tools)
+    if _collapse:
+        log.info(f"STREAM_COLLAPSE: tools={_collapse_bytes}B > {_collapse_limit}B -> "
+                 f"upstream non-streaming, re-emitted as SSE")
     for tier in cascade:
         t_start = time.time()
         try:
@@ -3210,18 +3420,20 @@ async def chat_completions(request: Request):
                 result = await dispatch_to_tier(
                     tier=tier,
                     messages=messages,
-                    stream=stream,
+                    stream=stream and not _collapse,  # C179
                     temperature=temperature,
                     max_tokens=max_tokens,
                     caller_thinking=caller_thinking,
                     tools=tools,
                     tool_choice=tool_choice,
+                    **({"caller_reasoning": caller_reasoning} if caller_reasoning is not None else {}),   # C187
+                    **({"caller_think_off": True} if caller_think_off else {}),   # C205
                 )
 
             latency_ms = (time.time() - t_start) * 1000
             escalated = tier != cascade[0]
 
-            if stream and not _used_loop:
+            if stream and not _used_loop and not _collapse:
                 async def stream_with_headers():
                     first_token_time = None
                     accumulated_tokens = 0
@@ -3345,49 +3557,62 @@ async def chat_completions(request: Request):
             else:
                 # v100 -- single shared completion helper. Replaces v99's two-call
                 # inline (write_event + update_routing_decision_completion).
-                _v100_tokens_out = _extract_tokens_out(result)
-                # CEREMONY-89 (2026-08-22): the prompt/completion split, taken straight off
-                # the backend usage dict. Nothing is threaded here -- line 2468 below has
-                # been reading result["usage"]["total_tokens"] off this same object all
-                # along. The columns were never unavailable; they were never assigned.
-                _v100_tok_in, _v100_tok_out = usage_split(result.get("usage"))
-                # igor-metrics (2026-06-19): pull Igor tool-loop invocation telemetry off the
-                # response so it persists into inference_events (was returned in body then discarded).
-                _btl = result.get("_bifrost_tool_loop", {}) if _used_loop else {}
-                emit_completion_telemetry_fire_and_forget(
-                    request_id=_request_id,
-                    tokens_out=_v100_tokens_out,
-                    total_latency_ms=latency_ms,
-                    inference_event=InferenceEvent(
-                        max_tokens=max_tokens,
-                        strategy="INTERACTIVE",
-                        complexity_band=band.value,
-                        tier_used=tier.value,
-                        tier_history=[t.value for t in cascade[:cascade.index(tier)+1]],
-                        escalation_count=cascade.index(tier),
-                        model=TIER_BACKENDS[tier].get("model", tier.value),
-                        tokens_input=_v100_tok_in,
-                        tokens_output=_v100_tok_out,
-                        tokens_total=result.get("usage", {}).get("total_tokens", _v100_tokens_out),
-                        latency_ms=latency_ms,
-                        cloud_cost_usd=0.0,
-                        status=_reply_status(int(_v100_tokens_out or 0),
-                                             tool_calls=1 if _used_loop else 0),
-                        # v127 telemetry-wire-in: capture classifier decision signal.
-                        classifier_source=(_routing_td.get("routing_source", "") if _routing_td else ""),
-                        classifier_confidence=float(getattr(classification, "confidence", 0.0) or 0.0),
-                        classifier_scores=(json.dumps(getattr(classification, "scores", {}) or {}) if classification is not None else ""),
-                        classifier_reasoning=str(getattr(classification, "reasoning", "") or ""),
-                        hint_override=(1 if getattr(classification, "hint_override", False) else 0),
-                        tool_calls_made=json.dumps(_btl.get("tools_called", [])),
-                        tool_successful_calls=int(_btl.get("successful_tool_calls", 0) or 0),
-                        tool_iterations=int(_btl.get("iterations", 0) or 0),
-                        tool_loop_reason=str(_btl.get("reason", "") or ""),
-                        source=_source,
-                        **_tier_decl.fields(tier.value),  # 2026-09-11 tier-declaration record
-                    ),
-                    task_set=_telemetry_tasks,
-                )
+                # C182: recording a reply must never fail the request. Before this, any exception
+                # raised here (usage_split, InferenceEvent validation, json.dumps, a telemetry
+                # signature change) reached the dispatch `except Exception` below, which ESCALATED:
+                # the same request was re-run on the next tier although this tier had answered, and
+                # when every tier hit it the caller got "All tiers exhausted" with the telemetry
+                # error as the last error. The streaming path has always guarded its emit.
+                try:
+                    _v100_tokens_out = _extract_tokens_out(result)
+                    # CEREMONY-89 (2026-08-22): the prompt/completion split, taken straight off
+                    # the backend usage dict. Nothing is threaded here -- line 2468 below has
+                    # been reading result["usage"]["total_tokens"] off this same object all
+                    # along. The columns were never unavailable; they were never assigned.
+                    _v100_tok_in, _v100_tok_out = usage_split(result.get("usage"))
+                    # igor-metrics (2026-06-19): pull Igor tool-loop invocation telemetry off the
+                    # response so it persists into inference_events (was returned in body then discarded).
+                    _btl = result.get("_bifrost_tool_loop", {}) if _used_loop else {}
+                    emit_completion_telemetry_fire_and_forget(
+                        request_id=_request_id,
+                        tokens_out=_v100_tokens_out,
+                        total_latency_ms=latency_ms,
+                        inference_event=InferenceEvent(
+                            max_tokens=max_tokens,
+                            strategy="INTERACTIVE",
+                            complexity_band=band.value,
+                            tier_used=tier.value,
+                            tier_history=[t.value for t in cascade[:cascade.index(tier)+1]],
+                            escalation_count=cascade.index(tier),
+                            model=TIER_BACKENDS[tier].get("model", tier.value),
+                            tokens_input=_v100_tok_in,
+                            tokens_output=_v100_tok_out,
+                            tokens_total=result.get("usage", {}).get("total_tokens", _v100_tokens_out),
+                            latency_ms=latency_ms,
+                            cloud_cost_usd=0.0,
+                            status=_reply_status(int(_v100_tokens_out or 0),
+                                                 tool_calls=1 if _used_loop else 0),
+                            # v127 telemetry-wire-in: capture classifier decision signal.
+                            classifier_source=(_routing_td.get("routing_source", "") if _routing_td else ""),
+                            classifier_confidence=float(getattr(classification, "confidence", 0.0) or 0.0),
+                            classifier_scores=(json.dumps(getattr(classification, "scores", {}) or {}) if classification is not None else ""),
+                            classifier_reasoning=str(getattr(classification, "reasoning", "") or ""),
+                            hint_override=(1 if getattr(classification, "hint_override", False) else 0),
+                            tool_calls_made=json.dumps(_btl.get("tools_called", [])),
+                            tool_successful_calls=int(_btl.get("successful_tool_calls", 0) or 0),
+                            tool_iterations=int(_btl.get("iterations", 0) or 0),
+                            tool_loop_reason=str(_btl.get("reason", "") or ""),
+                            source=_source,
+                            **_tier_decl.fields(tier.value),  # 2026-09-11 tier-declaration record
+                        ),
+                        task_set=_telemetry_tasks,
+                    )
+                except Exception as _tel_exc:
+                    # Type only at WARNING: an exception message can carry field VALUES (pydantic
+                    # quotes its input), and routing logs keep no prompt or reply text.
+                    log.warning(f"v100 completion telemetry failed ({type(_tel_exc).__name__}); "
+                                f"the reply from tier={tier.value} is still delivered")
+                    log.debug(f"v100 completion telemetry failure detail: {_tel_exc}")
                 metrics.record(RoutingEvent(
                     timestamp=time.time(),
                     band=band,
@@ -3441,7 +3666,17 @@ async def chat_completions(request: Request):
                 result["_bifrost_cascade_path"] = _cascade_path_v113
                 result["_bifrost_escalation_path"] = _cascade_path_v113  # DEPRECATED v113
                 result = coalesce_reasoning_into_content(result)  # v129
-                response = JSONResponse(content=result)
+                if _collapse and not _used_loop:
+                    # C179: every non-stream step above (telemetry, reasoning fallback,
+                    # fence strip, SEC-2 scan, coalesce) has run; only the framing differs.
+                    response = StreamingResponse(
+                        _stream_collapse.sse_iter(result),
+                        media_type="text/event-stream",
+                        headers={"Cache-Control": "no-cache",
+                                 "X-Bifrost-Stream-Collapsed": str(_collapse_bytes)},
+                    )
+                else:
+                    response = JSONResponse(content=result)
                 add_routing_headers(response, band, tier, classification, search_enriched=_search_enrichment_fired, query_features=_query_features, response_mode=_response_mode, project_miss=_kb_project_miss)
                 # CIRCUIT-BREAKER: a cloud tier answered -> reset the breaker.
                 if egress_guard.is_cloud_tier_value(tier.value):
@@ -4371,7 +4606,7 @@ async def get_airgap():
         "source": _AIR_GAPPED_SOURCE,
         "changed_at": _AIR_GAPPED_AT,
         "latched": _AIRGAP_LATCH,
-        "enforced_by": "cascade composition (escalation_only tiers omitted); not a network block",
+        "enforced_by": "cascade composition (cloud tiers omitted: 3-* or escalation_only, C170); not a network block",
     }
 
 
