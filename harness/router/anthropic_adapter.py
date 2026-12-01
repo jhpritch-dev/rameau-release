@@ -183,6 +183,12 @@ async def messages(request: Request):
     hint = request.headers.get("X-Complexity-Hint")
     if hint:
         fwd_headers["X-Complexity-Hint"] = hint
+    # v1.1-rc4 (review 3, B1 family): the adapter re-sends the request to the router; the caller's
+    # privacy directive and source label must travel with it, or X-Bifrost-Egress: local is lost here.
+    for _h in ("X-Bifrost-Egress", "X-Bifrost-Source"):
+        _v = request.headers.get(_h)
+        if _v:
+            fwd_headers[_h] = _v
 
     log.info(f"ADAPTER: model={model} stream={stream} messages={len(oai_messages)}")
 

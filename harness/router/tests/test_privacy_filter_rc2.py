@@ -48,8 +48,8 @@ def test_everyday_code_does_not_hold(text):
     ('token = "s3cr3tvalue"', "KEYVALUE"),
     ("api_key: " + "abcdef" + "123456", "KEYVALUE"),
     ("secret='" + "Tr0ub4dor" + "&3'", "KEYVALUE"),
-    ("mail me at alice@northwind-labs.io", "EMAIL"),   # rc3: an RFC 2606 example domain no longer holds
-    ("from git@northwind-labs.io about the bug", "EMAIL"),   # git@ that is NOT an scp remote
+    ("mail me at alice@zq7-fixture-mail.net", "EMAIL"),   # rc3: an RFC 2606 example domain no longer holds
+    ("from git@zq7-fixture-mail.net about the bug", "EMAIL"),   # git@ that is NOT an scp remote
     ("the box at 192.168.7.20 is down", "PRIVIP"),             # rameau-scan: allow -- test fixture: the filter must detect this shape
     ("ssh 10.0.0.5", "PRIVIP"),                                # rameau-scan: allow -- test fixture: the filter must detect this shape
     ("peer 100.101.2.3 is up", "CGNAT"),                       # rameau-scan: allow -- test fixture: the filter must detect this shape
@@ -79,7 +79,7 @@ def test_nested_tool_result_content_is_scanned():
 
 def test_name_and_other_string_fields_are_scanned():
     assert pf.private_kinds([{"role": "tool", "name": "x", "tool_call_id": "c", "content": "ok",
-                              "extra": ["deep", {"deeper": "mail bob@northwind-labs.io"}]}]) == ["EMAIL"]
+                              "extra": ["deep", {"deeper": "mail bob@zq7-fixture-mail.net"}]}]) == ["EMAIL"]
 
 
 # ---- SF4: what cannot be read is HELD, not skipped -------------------------------------------------

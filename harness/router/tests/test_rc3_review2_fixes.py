@@ -59,7 +59,7 @@ def test_review2_table_row(text, expected, why):
 
 
 @pytest.mark.parametrize("text,kind", [
-    ("mail me at alice@northwind-labs.io", "EMAIL"),
+    ("mail me at alice@zq7-fixture-mail.net", "EMAIL"),
     ("ops@corp.example.co", "EMAIL"),                 # .example.co is NOT the reserved name
     ("/home/alice/notes", "NIXPATH"),                 # rameau-scan: allow user-home-path -- test fixture: the filter must detect this shape
     ("C:\\Users\\alice\\x.py", "WINPATH"),

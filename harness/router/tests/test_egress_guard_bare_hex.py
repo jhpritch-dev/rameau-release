@@ -37,7 +37,7 @@ def gate(text):
 
 def test_kind_is_registered_in_secret_kinds():
     """A pattern in _PATTERNS is inert unless its kind is in _SECRET_KINDS."""
-    kinds = {k for k, _ in egress_guard._PATTERNS}
+    kinds = {k for k, *_ in egress_guard._PATTERNS}
     assert "HEXSECRET" in kinds, "HEXSECRET missing from _PATTERNS"
     assert "HEXSECRET" in egress_guard._SECRET_KINDS, (
         "HEXSECRET is in _PATTERNS but NOT in _SECRET_KINDS -- the outbound gate filters on "
@@ -45,7 +45,7 @@ def test_kind_is_registered_in_secret_kinds():
 
 
 def test_hex_pattern_is_last_so_specific_formats_claim_their_tokens_first():
-    kinds = [k for k, _ in egress_guard._PATTERNS]
+    kinds = [k for k, *_ in egress_guard._PATTERNS]
     assert kinds[-1] == "HEXSECRET", (
         "bare hex is the least specific pattern and must sort last, or it can swallow a token "
         "a narrower pattern should own; order is %r" % (kinds,))

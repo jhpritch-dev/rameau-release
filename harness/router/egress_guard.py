@@ -33,6 +33,8 @@ import json
 import re
 import time
 
+import egress_shapes
+
 
 # ---------------------------------------------------------------------------
 # (1) CloudBreaker
@@ -99,28 +101,19 @@ def is_cloud_tier_value(tier_value: str) -> bool:
 # ---------------------------------------------------------------------------
 # Order matters: most specific / highest-entropy first so a broad pattern cannot
 # swallow a token a narrower one should own. Each entry: (KIND, compiled-regex).
-_PATTERNS: list[tuple[str, re.Pattern]] = [
-    # provider secret formats (Anthropic sk-ant-*, OpenAI sk-, GitHub gh?_, AWS AKIA, Slack xox*).
-    # 2026-07-05: sk-ant- added FIRST -- Anthropic keys have internal hyphens (sk-ant-api03-...) that
-    # break the generic sk-[A-Za-z0-9]{16,} pattern, so they were leaking through un-masked (found by
-    # the 2b live-pod sanitize smoke on the CC-facing Router, which itself uses ANTHROPIC_API_KEY).
-    ("SECRET", re.compile(r"\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b")),
-    # (?!__BIFROST_) 2026-10-12, CEREMONY 114: "Bearer __BIFROST_SECRET_1__" must not be wrapped
-    # again. That is what makes a second pass over masked text a no-op, so the gate no longer has
-    # to skip any string that already holds a placeholder (see sanitize_messages_secrets).
-    ("BEARER", re.compile(r"(?i)\bbearer\s+(?!__BIFROST_)[A-Za-z0-9._\-]{16,}")),
+_PATTERNS_REST: list[tuple[str, re.Pattern]] = [
+    # v1.1-rc4 (review 3, B2): every credential shape -- provider keys (old and current formats), the
+    # Authorization header, bare Bearer, private key blocks, passwords in connection URLs, JWTs and
+    # credential-shaped assignments (DB_PASSWORD=..., OPENAI_API_KEY=...) -- comes from egress_shapes,
+    # the SAME definitions the hold (privacy_filter) uses, so the mask can never be narrower than the
+    # hold. They are prepended below (_PATTERNS = _CREDENTIAL + ...). Before rc4 this list held one
+    # narrow SECRET pattern and a pasted .env crossed to cloud unmasked.
     ("EMAIL",  re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")),
     ("WINPATH", re.compile(r"[A-Za-z]:\\Users\\[^\\/:*?\"<>|\r\n]+")),
     ("NIXPATH", re.compile(r"/(?:home|Users)/[^/\s\"':;,]+")),
     # C174: the carrier-grade NAT range (CGNAT, used by overlay VPNs) added.
     ("PRIVIP", re.compile(r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}\b")),
-    # JSON Web Token, by SHAPE -- the rule lane-proven as u12 `jwtscan` (48 checks, 16 mutations):
-    # exactly three dot-separated, non-empty base64url segments, the first opening "eyJ" (base64url
-    # of '{"'). A ServiceAccount token is a JWT and carries no sk-/Bearer prefix, so it crossed to
-    # cloud unmasked. The lookarounds keep a 4-segment run from matching its first three, while a
-    # sentence-ending period still ends a real token. 2026-10-12, CEREMONY 114.
-    ("JWT", re.compile(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
-                       r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])")),
+    # JSON Web Token: from egress_shapes (rc4), with the other credential shapes.
     # Bare high-entropy hex. LAST because it is the LEAST specific -- the provider
     # formats above must claim their tokens first. 2026-10-06: ported verbatim from
     # bifrost_shell.py:311, which governs a DIFFERENT boundary (tool output to a LOCAL
@@ -133,6 +126,11 @@ _PATTERNS: list[tuple[str, re.Pattern]] = [
     ("HEXSECRET", re.compile(r"\b(?![A-Fa-f0-9]{40}\b)[A-Fa-f0-9]{40,}\b")),
 ]
 
+# Entries are (KIND, pattern, group, predicate): the mask replaces `group` (None = the whole match) when
+# `predicate(match)` is true (None = always). The credential shapes first, most specific first.
+_PATTERNS: list[tuple[str, re.Pattern, str | None, object]] = (
+    list(egress_shapes.CREDENTIAL_SHAPES) + [(k, rx, None, None) for k, rx in _PATTERNS_REST])
+
 _PLACEHOLDER = re.compile(r"__BIFROST_[A-Z]+_\d+__")
 
 
@@ -143,7 +141,8 @@ _PLACEHOLDER = re.compile(r"__BIFROST_[A-Z]+_\d+__")
 # (sanitize_messages_secrets) filters on this set, so a pattern added to _PATTERNS alone
 # is inert at the cloud boundary. Constructed is not registered.
 # JWT registered 2026-10-12 (CEREMONY 114), for the same reason.
-_SECRET_KINDS = frozenset({"SECRET", "BEARER", "HEXSECRET", "JWT"})
+# rc4: every credential kind egress_shapes defines, plus HEXSECRET.
+_SECRET_KINDS = frozenset(egress_shapes.CREDENTIAL_KINDS | {"HEXSECRET"})
 
 
 def sanitize_outbound(text: str, kinds: frozenset[str] | None = None) -> tuple[str, dict[str, str]]:
@@ -171,11 +170,42 @@ def sanitize_outbound(text: str, kinds: frozenset[str] | None = None) -> tuple[s
         return _r
 
     out = text
-    for kind, pat in _PATTERNS:
+    for kind, pat, group, pred in _PATTERNS:
         if kinds is not None and kind not in kinds:
             continue
-        out = pat.sub(_make_repl(kind), out)
+        out = _sub_kind(pat, group, pred, _make_repl(kind), out)
     return out, mapping
+
+
+def _sub_kind(pat: re.Pattern, group, pred, repl, text: str) -> str:
+    """Replace every qualifying match of `pat` (or only its `group`) with repl(match-or-group)."""
+    if group is None and pred is None:
+        return pat.sub(repl, text)
+    parts, last = [], 0
+    for m in pat.finditer(text):
+        if pred is not None and not pred(m):
+            continue
+        a, b = (m.span(group) if group is not None else m.span())
+        if a < 0 or a < last:
+            continue
+        parts.append(text[last:a])
+        parts.append(repl(_Span(text[a:b])))
+        last = b
+    if not parts:
+        return text
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+class _Span:
+    """The slice of a match the mask replaces, shaped like a match for _make_repl's group(0)."""
+    __slots__ = ("_s",)
+
+    def __init__(self, s: str):
+        self._s = s
+
+    def group(self, i=0):
+        return self._s
 
 
 def sanitize_messages_secrets(messages: list[dict]) -> tuple[list[dict], dict[str, str], int]:

@@ -37,35 +37,41 @@ choosing that — after one local outage.
 
 **What it does now.** Before dispatch the router scans every string in the request — every
 message, nested tool results, tool-call arguments as a string or an object, and the tool
-definitions — for credential shapes, private, carrier-grade-NAT and IPv6 unique-local
-addresses, user home paths, UNC paths, email addresses, PEM private keys, `password=`-style
-assignments with a literal value, and the words in `BIFROST_PRIVACY_TERMS`. On a match every
-cloud tier is dropped and the request is served locally; with no local tier left the answer is
-503 `EGRESS_HOLD_NO_LOCAL_TIER`. A message the scanner cannot read is held as `SCAN_ERROR`.
+definitions — for private material: provider keys in current and legacy formats, credential
+assignments (`DB_PASSWORD=...`, `OPENAI_API_KEY=...`, `client_secret: ...`), `Authorization`
+headers, private key blocks (PEM and PGP), passwords in connection URLs, JWTs, private,
+link-local, CGNAT and IPv6 unique-local addresses, hosts on private DNS suffixes (`.internal`,
+`.local`, `.lan`, ...), user home paths, UNC paths, e-mail addresses, and the words in
+`BIFROST_PRIVACY_TERMS`. On a match every cloud tier is dropped and the request is served
+locally; with no local tier left the answer is **503 `EGRESS_HOLD_NO_LOCAL_TIER`** (the same
+code on `/v1/chat/completions` and, in the published source, `/v1/messages`). A message the
+scanner cannot read is held as `SCAN_ERROR`. `X-Bifrost-Egress: local` forces the hold; any value
+other than exactly `cloud` counts as `local`.
 
-Documentation stand-ins do not hold: reserved example domains (`example.com`/`.org`/`.net`,
-`.example`, `.test`, `.invalid`, `.localhost`), placeholder users in home-directory paths (`user`, `you`, `Public`),
-masked values (`********`), templates (`${X}`, `{{x}}`, `{x}`, `<your-token>`), code
-(`api_key=None`, `token = useToken()`, `password=os.environ[...]`, `cfg.secret`,
-`access_token`), `git@host:` remotes, `==`-pinned versions, `sha256:`-labelled digests and a
-shell's `pwd: /var/www`. Literal values hold even when they look like code (a dotted
-password, or one that starts with `$`). Still held because they cannot be told
-apart from private material: a four-part version without `==`, and container or cluster
-addresses, which are private addresses.
+The README section "Keeping private requests local" is the contract: a table of what the filter
+catches, what it deliberately lets through (example domains, placeholders, templates, code), its
+known misses and known false positives — every row backed by a test.
 
-**Where it applies.** The image: the cascade, and TWO_PASS (a held request never takes it). The
-published source: the classifier cascade; a tier named directly by alias or `X-Tier-Override`
-(a direct address to a cloud tier is rerouted to the band's local tiers; one to a local tier is
-never moved onto a cloud tier, held or not); the tool-aware reroute; TWO_PASS (refused in the
-router and again in the generator); PIPELINE and FANOUT (cloud stages and candidates are dropped
-for a held request); AUTOPILOT, from `chat/completions` and `/autopilot/submit` (every cloud leg
-of a held graph is refused, paid or free); and `/v1/messages`. A final check before dispatch
-removes any cloud tier that reached a held cascade and logs it as a routing bug.
+**Where it is guaranteed.** Only where a test drives it. The image: the cascade and TWO_PASS on
+`/v1/chat/completions`. The published source: a matrix test over every strategy (INTERACTIVE,
+TWO_PASS, PIPELINE, FANOUT, AUTOPILOT) × every way of addressing a tier (the classifier's cascade,
+`X-Tier-Override` and model aliases to local and to cloud tiers, `/v1/messages`, and the A2A
+endpoint) × with and without tools × held by content and by directive; plus `/autopilot/submit`,
+AUTOPILOT legs including the leg tool loop, knowledge-base enrichment (the request is decided again
+after KB text is added), and web search (never run for a held request). Streaming, `/v1/completions`,
+slash commands and anything else not listed are **best effort**: they share the routing code, but
+no test covers them.
+
+**Masking, published source.** Every request the published source does send to a cloud tier has
+its credentials masked first, with the same shape definitions the hold uses (`egress_shapes.py`) —
+so a request let out by `X-Bifrost-Egress: cloud` on a direct address, an exempt source, or with the
+filter off still does not carry a pasted `.env` in the clear. The image has no mask: with the filter
+on, a credential holds the request instead.
 
 `X-Bifrost-Source` and `X-Bifrost-Egress` are caller-set and not authenticated: an exempt source
 is a convenience for trusted callers on your own network, not a security boundary. The published
-source also honours `X-Bifrost-Egress: cloud` on a direct `X-Tier-Override` to a cloud tier,
-skipping the filter for that request. See the README section "Keeping private requests local".
+source honours `X-Bifrost-Egress: cloud` on a request addressed directly to a cloud tier (by
+`X-Tier-Override` or a model alias), skipping the filter for that request.
 
 ## New: thinking control for local reasoning models
 
@@ -84,6 +90,9 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models never receive `think: false`.
   never when it was cut off by the token limit.
 - **Truncated TWO_PASS answers looked complete.** TWO_PASS forwards the backend's real
   `finish_reason`, including when the cloud review fails and the draft was cut off.
+- **A native stream that ended without a final line never finished.** If ollama's `/api/chat`
+  stream closes without its `done` line, the router still sends a finish chunk (`stop`) and
+  `[DONE]`.
 - **A bookkeeping error re-ran a finished request.** A metrics failure after a tier had answered
   is now logged; the answer is delivered.
 - **`/v1/models` could name the wrong model.** Descriptions read the tier's configured model.
@@ -100,20 +109,28 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models never receive `think: false`.
 
 ## Known differences and gaps
 
-- The image treats any non-`ollama` backend as cloud; the published source treats `3-*` and
-  `escalation_only` tiers as cloud. An ollama backend on a remote host, or an ollama `:cloud`
-  model, counts as local in the image.
-- An unquoted literal password containing an underscore (`password=my_pass_1`) reads as a
-  variable name and does not hold; quote it, or list it in `BIFROST_PRIVACY_TERMS`.
+- **What counts as cloud.** The image treats any non-`ollama` backend as cloud. The published
+  source treats a `3-*` tier, an `escalation_only` tier, or one whose `fleet_config.json` entry
+  says `machine: "cloud"` (or a hosted backend `type`) as cloud. An ollama backend on a remote
+  host, or an ollama `:cloud` model, counts as local in the image.
+- **Filter misses, by design:** home-relative paths (`~/...`), paths under `/root/`, Windows paths
+  outside `\Users\`, and an unquoted literal shaped like an identifier (`DB_PASSWORD=my_pass_1`).
+  List such values in `BIFROST_PRIVACY_TERMS` if they matter to you.
+- **Filter false positives:** an address on a domain it cannot tell from a real one
+  (`foo@bar.baz`), a four-part version without `==`, and container or cluster addresses.
+- **Best effort, untested:** the hold on streaming responses, `/v1/completions`, slash commands and
+  any path not listed under "Where it is guaranteed".
 
 ## Verification
 
-This is the third release candidate. Two independent reviews ran against the earlier
-candidates (PRs #26 and #27); every finding they raised is fixed or documented here, and PR #27's
-description maps each one to its fix and test. Each new behaviour has a control test that must
-come out the other way, and one matrix test drives every strategy × every way of addressing a
-tier × with and without tools × held private prompt and `local` directive, asserting that no
-cloud tier is ever dispatched — with a control leg proving the same rig does reach cloud when
-nothing is held. A maintainer-only deny-list gate (`tools/scan_denylist.py`) runs in the
-pre-push hook and in CI. The test suite refuses any connection to a local or LAN service, so it
-cannot reach a real model server on the machine that runs it.
+This is the fourth release candidate. Three independent reviews ran against the earlier
+candidates (PR #26, and PR #27 twice); every finding they raised is fixed or documented here, and
+PR #27's description maps each one to its fix and test. Each new behaviour has a control test that
+must come out the other way. The matrix test drives every strategy × every way of addressing a
+tier (now including the A2A endpoint) × with and without tools × held private prompt and `local`
+directive, asserting that no cloud tier is ever dispatched, with a control leg proving the same rig
+does reach cloud when nothing is held. A pasted `.env` of twenty lines is tested both ways: held,
+and — when let out by an explicit override — masked, value by value, at the real dispatch point.
+A maintainer-only deny-list gate (`tools/scan_denylist.py`) runs in the pre-push hook and in CI.
+The test suite refuses any connection to a local or LAN service, so it cannot reach a real model
+server on the machine that runs it.

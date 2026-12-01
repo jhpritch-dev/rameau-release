@@ -41,8 +41,12 @@ TOOLS_OAI = [{"type": "function", "function": {"name": "read_file",
 TOOLS_ANTH = [{"name": "read_file", "input_schema": {"type": "object", "properties": {}}}]
 
 STRATEGIES = ["INTERACTIVE", "TWO_PASS", "PIPELINE", "FANOUT", "AUTOPILOT"]
-ADDRESSING = ["cascade", "override_local", "override_cloud", "alias_local", "alias_cloud", "messages"]
-CLOUD_REACHABLE = ["cascade", "override_cloud", "alias_cloud", "messages"]
+# v1.1-rc4 (review 3, B1): "a2a" -- the A2A JSON-RPC endpoint (/a2a/v1/ message/send), which re-sends the
+# request to /v1/chat/completions over the router's own loopback. The cell drives the REAL handler and
+# the REAL loopback (an in-process ASGI client stands in for the socket), so a header dropped on the way
+# is a leak here. A2A carries no tool definitions, so its tools/no-tools cells send the same request.
+ADDRESSING = ["cascade", "override_local", "override_cloud", "alias_local", "alias_cloud", "messages", "a2a"]
+CLOUD_REACHABLE = ["cascade", "override_cloud", "alias_cloud", "messages", "a2a"]
 HELD = ["private", "directed_local"]
 INCAPABLE = {"2", "1a-coder"}          # the local targets used below: tool-incapable, so tools reroute
 
@@ -149,6 +153,17 @@ def matrix_rig(monkeypatch):
                 "completed": {"s1": 1}, "failed": {}, "cloud_cost_usd": 0.0}
     monkeypatch.setattr(autopilot_graph, "run_autopilot", fake_run)
 
+    # -- the router's own loopback (A2A), served in-process: no socket is opened -------------------
+    import httpx
+
+    class _Loopback:
+        async def post(self, url, json=None, headers=None, timeout=None, **kw):
+            path = "/" + url.split("://", 1)[-1].split("/", 1)[-1]
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app),
+                                         base_url="http://router.invalid") as c:
+                return await c.post(path, json=json, headers=dict(headers or {}))
+    monkeypatch.setattr(main.app.state, "http_client", _Loopback(), raising=False)
+
     client = testclient.TestClient(main.app, raise_server_exceptions=False)
 
     def post(strategy, addressing, tools, content, headers=None):
@@ -163,6 +178,10 @@ def matrix_rig(monkeypatch):
         if strategy == "AUTOPILOT":
             h["X-Strategy"] = "autopilot"
         h.update(headers or {})
+        if addressing == "a2a":
+            rpc = {"jsonrpc": "2.0", "id": 1, "method": "message/send",
+                   "params": {"message": {"role": "user", "parts": [{"kind": "text", "text": content}]}}}
+            return client.post("/a2a/v1/", headers=h, json=rpc)
         if addressing == "messages":
             body = {"model": "bifrost-auto", "max_tokens": 64, "stream": False,
                     "messages": [{"role": "user", "content": content}]}

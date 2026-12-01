@@ -184,7 +184,57 @@ def _cloud_tier(tier_value: str) -> bool:
     (3-synthesis, 3-coder-super, 3-reasoning, 3-vision, 3-lite-free) carry no such flag -- so an air-gapped router still
     put them in COMPLEX cascades and an OPEN breaker kept sending to them. The flag still means what v117 made it mean
     (ordering: escalation tiers go after the rest); it just no longer answers "is this cloud"."""
-    return egress_guard.is_cloud_tier_value(tier_value) or _tier_escalation_only(tier_value)
+    return (egress_guard.is_cloud_tier_value(tier_value) or _tier_escalation_only(tier_value)
+            or _tier_declared_cloud(tier_value))
+
+
+def _tier_declared_cloud(tier_value: str) -> bool:
+    """v1.1-rc4 (review 3): fleet_config already says where a tier runs -- `machine: "cloud"`, or a hosted
+    backend `type` (anthropic). A tier an operator adds under a non-`3-` name but on a cloud machine is
+    cloud for every gate. Unknown tier -> False (the name rules above still apply)."""
+    try:
+        from config import _load_fleet_config
+        for t in _load_fleet_config().get("tiers", []):
+            if t.get("tier") == tier_value:
+                return (str(t.get("machine", "")).strip().lower() == "cloud"
+                        or str(t.get("type", "")).strip().lower() in ("anthropic", "openrouter", "gemini"))
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def _egress_hold_503(band, hold: str) -> JSONResponse:
+    """v1.1-rc4 (review 3, S4): THE response for a held request with no local tier left -- one shape on
+    every path, the image's: 503, error.code EGRESS_HOLD_NO_LOCAL_TIER. It used to be a bare string
+    error here, and 529 overloaded_error on /v1/messages."""
+    _b = getattr(band, "value", band)
+    return JSONResponse(
+        status_code=503,
+        content={"error": {
+            "message": (f"No local tier is available for {_b} in {settings.current_mode.value} mode, "
+                        f"and this request may not leave the machine ({hold.split(':')[0]})."),
+            "type": "bifrost_routing_error",
+            "code": "EGRESS_HOLD_NO_LOCAL_TIER",
+            "band": _b,
+            "hold": hold.split(":")[0],
+        }},
+    )
+
+
+def _egress_hold_503_anthropic(band, hold: str) -> JSONResponse:
+    """The same refusal in the Anthropic Messages error envelope, for /v1/messages: status 503 and the
+    same code string, so a client can tell a hold from an outage on either endpoint."""
+    _b = getattr(band, "value", band)
+    return JSONResponse(
+        status_code=503,
+        content={"type": "error", "error": {
+            "type": "api_error",
+            "code": "EGRESS_HOLD_NO_LOCAL_TIER",
+            "message": (f"No local tier is available for {_b}, and this request may not leave the "
+                        f"machine ({hold.split(':')[0]})."),
+            "hold": hold.split(":")[0],
+        }},
+    )
 
 
 def _tier_escalation_only(tier_value: str) -> bool:
@@ -1367,7 +1417,9 @@ async def dispatch_to_tier(
     # are untouched -> byte-identical. Outbound-only BY DESIGN: the client never needs a masked
     # credential echoed back, and a cloud model can transform a placeholder mid-stream (making
     # round-trip reversal unreliable), so no fragile inbound reconstitution is paired here.
-    if egress_guard.is_cloud_tier_value(tier.value):
+    # v1.1-rc4: _cloud_tier (3-*, escalation_only, or a cloud machine/type in fleet_config) -- the one
+    # definition every hold gate uses; this gate alone keyed on the 3- prefix.
+    if _cloud_tier(tier.value):
         messages, _leak_map, _n_masked = egress_guard.sanitize_messages_secrets(messages)
         if _n_masked:
             log.warning(
@@ -2003,6 +2055,8 @@ async def anthropic_messages(request: Request):
                  f"band={band.value} source={_m_src}")
 
     if not cascade:
+        if _m_hold:
+            return _egress_hold_503_anthropic(band, _m_hold)
         return JSONResponse(
             {"error": {"message": "No tiers available", "type": "overloaded_error"}},
             status_code=529,
@@ -2762,7 +2816,7 @@ async def chat_completions(request: Request):
         # v1.1-rc3 (review 2, B-1): _cloud_tier (3-* OR escalation_only), the definition every other gate
         # uses -- this check alone used the narrower 3-* test.
         if _cloud_tier(_tier_override.value) and (
-                (request.headers.get("X-Bifrost-Egress") or "").strip().lower() != "cloud"):
+                privacy_filter.directive(request.headers.get("X-Bifrost-Egress")) != "cloud"):
             _c171_hold = privacy_filter.egress_decision(
                 messages, _source, request.headers.get("X-Bifrost-Egress"), tools=tools)
             if _c171_hold:
@@ -2772,11 +2826,7 @@ async def chat_completions(request: Request):
                          f"rerouted local; band={band.value} source={_source} local_tiers={len(cascade)}")
                 if not cascade:
                     _record_declared_failure("REFUSED", "refused_egress_hold", [_tier_override.value], band.value)
-                    return JSONResponse(
-                        status_code=503,
-                        content={"error": "egress_hold_no_local_tier", "band": band.value,
-                                 "hold": _c171_hold.split(":")[0]},
-                    )
+                    return _egress_hold_503(band, _c171_hold)
         elif not _cloud_tier(_tier_override.value):
             # v1.1-rc3 (review 2, B-1): a direct address to a LOCAL tier is decided as well. It needs no
             # reroute -- it is local already -- but the decision must reach every later stage that can
@@ -2853,11 +2903,7 @@ async def chat_completions(request: Request):
                      f"band={band.value} source={_source}")
             if not cascade:
                 _record_declared_failure("REFUSED", "refused_egress_hold", [], band.value)
-                return JSONResponse(
-                    status_code=503,
-                    content={"error": "egress_hold_no_local_tier", "band": band.value,
-                             "hold": _egress_hold.split(":")[0]},
-                )
+                return _egress_hold_503(band, _egress_hold)
 
     # Phase 0b -- tool-aware reroute guard. A tools-bearing request must not land
     # on a KNOWN tool_calls=false target (e.g. gemma4). Re-resolve within the band
@@ -2900,11 +2946,7 @@ async def chat_completions(request: Request):
             cascade = [t for t in cascade if not _cloud_tier(t.value)]
             if not cascade:
                 _record_declared_failure("REFUSED", "refused_egress_hold", _leaked, band.value)
-                return JSONResponse(
-                    status_code=503,
-                    content={"error": "egress_hold_no_local_tier", "band": band.value,
-                             "hold": _egress_hold.split(":")[0]},
-                )
+                return _egress_hold_503(band, _egress_hold)
 
     if settings.log_routing_decisions:
         log.info(
@@ -3071,6 +3113,12 @@ async def chat_completions(request: Request):
             _web_search_intent and not _kb_project
             and classification.confidence < settings.search_confidence_threshold
         )
+        # v1.1-rc4 (review 3, S2): the search query is built from the prompt and goes to a third-party
+        # engine (SearXNG and the sites content_fetch opens). A held request's text may not leave, so a
+        # held request gets no web leg at all -- not a sanitized one.
+        if _fire_web and _egress_hold:
+            log.info(f"ENRICHMENT: web search skipped -- request held ({_egress_hold.split(':')[0]})")
+            _fire_web = False
         # 2026-09-29: KB used to ride on web intent. The block opens on _web_search_intent, and
         # _kb_task was unconditional inside it, so any prompt with a temporal word pulled five KB
         # chunks in. Measured on v460: kb_chunks=5 on every probe; "what is the current directory
@@ -3166,6 +3214,20 @@ async def chat_completions(request: Request):
                 f"KB_RAG ENRICHMENT: confidence={classification.confidence:.2f} "
                 f"kb_chunks={len(_kb_chunks_enrich)} web={len(_search_results)}"
             )
+            # v1.1-rc4 (review 3, S1): the hold was decided on the CALLER'S messages; KB chunks can
+            # carry an address or a credential the prompt did not. Decide again on the enriched text --
+            # a newly held request loses its cloud tiers here, before any strategy reads the cascade.
+            if not _egress_hold:
+                _egress_hold = privacy_filter.egress_decision(
+                    messages, _source, request.headers.get("X-Bifrost-Egress"), tools=tools)
+                if _egress_hold:
+                    _pre_n = len(cascade)
+                    cascade = [t for t in cascade if not _cloud_tier(t.value)]
+                    log.info(f"EGRESS_HOLD {_egress_hold}: after enrichment, dropped "
+                             f"{_pre_n - len(cascade)} cloud tier(s); band={band.value}")
+                    if not cascade:
+                        _record_declared_failure("REFUSED", "refused_egress_hold", [], band.value)
+                        return _egress_hold_503(band, _egress_hold)
 
     # v104: response_mode follows from web_search intent + enrichment outcome
     if _web_search_intent:
@@ -4377,10 +4439,18 @@ async def _a2a_message_send(params: dict, request: Request) -> dict:
         "max_tokens": params.get("max_tokens", 4096),
         "stream": False,
     }
+    # v1.1-rc4 (review 3, B1): the loopback is a NEW request; without these headers a caller's
+    # X-Bifrost-Egress: local was dropped on the way and the inner request could cascade to cloud.
+    # The hold is also decided HERE, on the text the inner request will carry, and sent as `local`, so
+    # the inner request is held even if the inner decision were to differ.
+    _fwd = privacy_filter.forward_headers(request.headers)
+    _src = (request.headers.get("X-Bifrost-Source") or "").strip().lower()
+    if privacy_filter.egress_decision(chat_body["messages"], _src, request.headers.get("X-Bifrost-Egress")):
+        _fwd["X-Bifrost-Egress"] = "local"
     client = request.app.state.http_client
     resp = await client.post(
         f"http://127.0.0.1:{settings.port}/v1/chat/completions",
-        json=chat_body, timeout=120.0,
+        json=chat_body, headers=_fwd, timeout=120.0,
     )
     resp.raise_for_status()
     chat_response = resp.json()

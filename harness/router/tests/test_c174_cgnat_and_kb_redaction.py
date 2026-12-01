@@ -4,7 +4,7 @@ Each with boundary negatives so a widened-to-everything pattern cannot pass."""
 import egress_guard
 import subtask_graph
 
-PRIVIP = dict(egress_guard._PATTERNS)["PRIVIP"]
+PRIVIP = {k: rx for k, rx, *_ in egress_guard._PATTERNS}["PRIVIP"]  # rc4: entries are 4-tuples
 
 
 def test_privip_covers_cgnat():

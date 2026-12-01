@@ -295,6 +295,18 @@ async def _stream_ollama_native_chat(url: str, payload: dict) -> AsyncIterator[s
                                         "total_tokens": pt + ct})
                     yield "data: [DONE]\n\n"
                     return
+    # v1.1-rc4 (review 3, NIT): the upstream stream ended without a `done` line (a dropped connection
+    # that closed cleanly, an older server). Close the SSE stream properly anyway -- a client waiting
+    # for a finish chunk and [DONE] would otherwise hang or treat the reply as unfinished. "length" is
+    # NOT claimed: the server never said why it stopped, so the finish is "stop".
+    if not role_sent:
+        yield _chunk({"role": "assistant"})
+    thinking = "".join(thinking_parts)
+    if _promotable("x" if content_sent else "", thinking, "stop"):
+        yield _chunk({"content": thinking}, _bifrost_reasoning_promoted=True,
+                     _bifrost_reasoning_field="thinking")
+    yield _chunk({}, "stop")
+    yield "data: [DONE]\n\n"
 
 
 async def _request_ollama_native_chat(url: str, payload: dict) -> dict:

@@ -458,41 +458,91 @@ one. See RELEASE-SCOPE.md.
 
 The router can send a request to a cloud tier, either because the cascade for its band lists
 one or because every local tier before it failed. From v1.1 the router first checks whether
-the request may leave the machine. If the messages carry private material, every cloud tier
-is dropped from the cascade and the request is served locally. Private material means
-credential shapes, private and CGNAT addresses, user home paths, email addresses, PEM keys,
-`password=`-style assignments with a literal value, UNC paths, IPv6 unique-local addresses, or
-a term from your own list. If no local tier is left, the answer is a 503 with code
-`EGRESS_HOLD_NO_LOCAL_TIER`. The request is never sent to the cloud. A caller can force the
-same hold on any request with the header `X-Bifrost-Egress: local`.
+the request may leave the machine. If the messages carry private material (the table below),
+every cloud tier is dropped and the request is served locally. If no local tier is left, the
+answer is **503** with `error.code` **`EGRESS_HOLD_NO_LOCAL_TIER`** -- the same status and code on
+`/v1/chat/completions` (image and published source) and on the published source's `/v1/messages`
+(in the Anthropic error envelope). The request is never sent to the cloud.
 
-In the published source the hold covers every way a request can be routed: the classifier's
-cascade, a tier named directly with `X-Tier-Override` or a model alias, the tool-aware reroute,
-the TWO_PASS, PIPELINE and FANOUT strategies, AUTOPILOT (through `chat/completions` and
-`/autopilot/submit`, where every cloud leg of a held graph is refused) and `/v1/messages`. A
-request addressed directly to a LOCAL tier is never moved onto a cloud tier, held or not; if it
-carries tools and no local tier in its band can call them, the answer is 503
-`no_tool_capable_tier`.
+A caller can force the same hold with the header `X-Bifrost-Egress: local`. **Any value other than
+exactly `cloud`** (case and surrounding spaces ignored) is read as `local` -- `Local`,
+`local, cloud`, `local-only` or a typo all hold, so a directive the router cannot read fails closed.
 
-Documentation stand-ins are not treated as private: addresses at the reserved example domains
-(`example.com`, `.org`, `.net`, and names under `.example`, `.test`, `.invalid`, `.localhost`),
-placeholder user names in home-directory paths (`user`, `username`, `you`, `Public`), masked values
-(`password: ********`), templates (`${X}`, `{{x}}`, `{x}`, `<your-token>`) and a shell's
-`pwd: /var/www`. Literal values hold, including ones that only look like code (a dotted
-password, or one that starts with `$`). Two things still hold that are often not
-private, because nothing in the text tells them apart from something that is: a four-part
-version written without `==` (it reads as an address) and container or cluster addresses
-(Docker's default bridge range, Kubernetes' default service range), which ARE private addresses.
+#### Where the hold is tested
+
+The guarantee is what the tests check, and nothing more. In the **image** (`services/router`):
+the classifier's cascade and TWO_PASS (a held request never takes it), on `/v1/chat/completions`.
+In the **published source** (`harness/router/`), one matrix test
+(`harness/router/tests/test_rc3_egress_matrix.py`) drives every combination of
+
+| dimension | values |
+|---|---|
+| strategy | INTERACTIVE, TWO_PASS, PIPELINE, FANOUT, AUTOPILOT |
+| how the request is addressed | the classifier's cascade; `X-Tier-Override` to a local tier; `X-Tier-Override` to a cloud tier; a model alias for a local tier; a model alias for a cloud tier; `/v1/messages`; the A2A endpoint `/a2a/v1/` (`message/send`) |
+| tools | with and without tool definitions (the tool-aware reroute) |
+| held by | private material in the prompt; `X-Bifrost-Egress: local` on a clean prompt |
+
+and asserts that no cloud tier is ever dispatched, drafted on, used as a reviewer, a pipeline
+stage, a fan-out candidate or an AUTOPILOT leg. Each mode that can legitimately reach cloud has a
+control cell that must reach it when nothing is held. Other tests cover: `/autopilot/submit`;
+AUTOPILOT legs on paid and free cloud tiers, including the leg tool loop
+(`BIFROST_LEG_TOOL_LOOP=1`); knowledge-base enrichment that adds private text after the prompt
+was checked (the request is decided again on the enriched text); web search
+(`X-Web-Search: true`), which a held request never runs; and the final check before dispatch,
+which removes any cloud tier that reached a held cascade and logs it as a routing bug.
+
+**Not covered by a test, so best effort:** streaming responses (`"stream": true` -- they take the
+same routing code, but no test drives them through the matrix), `/v1/completions` (served by a
+fixed local tier), slash commands, and any endpoint or strategy not named above. If you rely on
+the hold for one of these, test it in your deployment.
+
+**Internal re-dispatch.** Two components send a caller's request on to the router again: the A2A
+handler (over the router's own loopback) and `anthropic_adapter.py`. Both carry
+`X-Bifrost-Egress` and `X-Bifrost-Source`, and the A2A handler also decides the hold itself and
+sends `local`. `bifrost_shell.py` and `bifrost_delegate.py` are clients that start their own
+requests; they set their own headers.
+
+#### What the filter catches
+
+Each row has a test in `harness/router/tests/test_rc4_review3_fixes.py`,
+`test_rc3_review2_fixes.py` or `test_privacy_filter_rc2.py`.
+
+| kind | catches | does not hold (documentation stand-ins, code) |
+|---|---|---|
+| `SECRET` | provider keys: `sk-ant-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`, legacy `sk-`, `github_pat_`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `glpat-`, `AIza...`, `hf_...`, `sk_live_`/`sk_test_`/`rk_live_`, `xoxb-`/`xoxp-`/..., `AKIA`/`ASIA` key ids | |
+| `KEYVALUE` | an assignment to a key that ENDS in a credential word, with a literal value: `password`, `DB_PASSWORD`, `POSTGRES_PASSWORD:`, `passphrase`, `client_secret`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `"api-key": "..."` | `max_tokens=4096`, `token_type: bearer`, `password_policy: ...`, `secret_name: ...`, masked (`********`), placeholders (`password=password`, `changeme`), templates (`${X}`, `{{x}}`, `<your-token>`), references and code (`os.environ[...]`, `cfg.secret`, `useToken()`, `API_KEY`), `pwd: /var/www` |
+| `AUTHHEADER`, `BEARER` | `Authorization: Basic|Bearer|Token ...`, a bare `Bearer <token>` | |
+| `PEM` | private key blocks: RSA, EC, OPENSSH, PKCS#8, encrypted, PGP | |
+| `DBURL` | a password in the user-info part of a connection URL (postgres, mysql, redis, ...) | a `${DB_PASSWORD}`-style template in that position |
+| `JWT`, `HEXSECRET` | a JSON Web Token; a bare hex run of 41+ characters | a 40-character git SHA, a `sha256:`-labelled digest |
+| `PRIVIP`, `CGNAT`, `PRIVIP6` | RFC 1918, link-local `169.254/16`, CGNAT `100.64/10`, IPv6 unique-local with a host part | a four-part version pinned with `==` or written with a leading `v`; a bare IPv6 prefix with no host part |
+| `INTERNALHOST` | hosts on private DNS suffixes: `*.internal`, `*.local`, `*.lan`, `*.corp`, `*.intranet`, `*.home.arpa` | code: the suffix word used as a call or in an attribute chain (Python's thread-local helper, an object attribute) |
+| `WINPATH`, `NIXPATH`, `UNCPATH` | `C:\Users\<name>\...` (either slash, any case), `/home/<name>`, `/Users/<name>`, `\\host\share` | placeholder users: `user`, `username`, `you`, `me`, `Public`, `Shared` |
+| `EMAIL` | an e-mail address | reserved example domains (`example.com`/`.org`/`.net`, `.example`, `.test`, `.invalid`, `.localhost`), `@users.noreply.github.com`, `git@host:org/repo.git` |
+| `TERM` | any word in `BIFROST_PRIVACY_TERMS` | |
+| `SCAN_ERROR` | a message the scanner cannot read | |
+
+**Known misses** (pinned by `test_known_misses_are_what_the_readme_says`): a home-relative path
+(`~/notes/...`), a path under `/root/`, a Windows path outside `\Users\` (`D:\Projects\...`) --
+none of these names a person, and holding them would 503 ordinary shell questions; and an unquoted
+literal shaped like an identifier (`DB_PASSWORD=my_pass_1`), which reads as code. Put such values
+in `BIFROST_PRIVACY_TERMS` if they matter to you. **Known false positives**: an address on a
+domain the filter cannot tell from a real one (`foo@bar.baz`), a four-part version written
+without `==`, and container or cluster addresses (Docker's and Kubernetes' default ranges), which
+are private addresses.
+
+The published source also MASKS the credential kinds (`SECRET`, `KEYVALUE` values, `AUTHHEADER`,
+`BEARER`, `PEM`, `DBURL` passwords, `JWT`, `HEXSECRET`) in every request it does send to a cloud
+tier -- the same definitions the hold uses (`egress_shapes.py`), so the mask is never narrower
+than the hold. That matters when a request is allowed out by `X-Bifrost-Egress: cloud`, an exempt
+source, or `BIFROST_PRIVACY_FILTER=off`. The image has no mask: with the filter on, a credential
+holds the request instead.
 
 > **Read this before upgrading.** In the default `WORKSHOP` mode the image's COMPLEX and
 > FRONTIER cascades contain **only** a cloud tier (`3-claude`). So in those bands a held request
-> has no local tier left and is answered **503**, not served locally. The patterns are tuned to
-> leave ordinary code alone -- `api_key=None`, `token = useToken()`, `password=os.environ[...]`,
-> `${TOKEN}`-style references, `git@host:org/repo.git` remotes, `==`-pinned four-part versions and
-> `sha256:`-labelled digests do not hold -- but a quoted credential, a real address or path, an
-> email address, or a bare 40+ character hex string (indistinguishable from a key) does. If a
-> COMPLEX or FRONTIER caller must keep working when it sends such material, add a local tier to
-> that band's cascade in `config.py`, exempt the caller (below), or turn the filter off.
+> has no local tier left and is answered **503**, not served locally. If a COMPLEX or FRONTIER
+> caller must keep working when it sends such material, add a local tier to that band's cascade
+> in `config.py`, exempt the caller (below), or turn the filter off.
 
 | variable | effect | default |
 |---|---|---|
@@ -500,10 +550,10 @@ version written without `==` (it reads as an address) and container or cluster a
 | `BIFROST_PRIVACY_TERMS` | comma list of your own private words (hostnames, user and project names), matched case-insensitively as whole words | unset (none) |
 | `BIFROST_PRIVACY_EXEMPT_SOURCES` | comma list of `X-Bifrost-Source` values the filter skips | unset (none exempt) |
 
-Put your terms in the deployment environment, not in a file in this repository. The filter
-holds; it does not mask. It reads every string anywhere in a message -- content of any shape,
-nested tool results, tool-call arguments as a string or an object -- and a message it cannot
-read (for example one that is not a JSON object) is held as `SCAN_ERROR`, never passed.
+Put your terms in the deployment environment, not in a file in this repository. The filter reads
+every string anywhere in a message -- content of any shape, nested tool results, tool-call
+arguments as a string or an object -- and the tool definitions; a message it cannot read (for
+example one that is not a JSON object) is held as `SCAN_ERROR`, never passed.
 
 **The headers are caller hints, not credentials.** `X-Bifrost-Source` and `X-Bifrost-Egress`
 are set by whoever sends the request, and the router does not authenticate them. Any client
@@ -511,16 +561,17 @@ that can reach the router can claim an exempt source, so `BIFROST_PRIVACY_EXEMPT
 a convenience for trusted callers on a network you control, not a security boundary. The
 `local` directive is safe to trust because it only ever removes cloud tiers.
 
-The published router source (`harness/router/`, not the image) also honours
-`X-Bifrost-Egress: cloud` on a request that names a cloud tier directly with `X-Tier-Override`:
-it skips the filter for that one request ("I mean it"). It is just as unauthenticated as the
-other headers. The image does not implement it.
+The published source also honours `X-Bifrost-Egress: cloud` on a request that names a cloud tier
+**directly** -- with `X-Tier-Override` or with a model alias for a cloud tier: it skips the filter
+for that one request ("I mean it"); the mask above still applies. It is just as unauthenticated as
+the other headers. On any other request `cloud` means "no directive" and the filter decides. The
+image does not implement it.
 
-**Known difference.** The image treats any tier whose backend is not `ollama` as cloud; the
-published source treats any `3-*` tier, or one flagged `escalation_only`, as cloud. An ollama
-backend on a remote host, or an ollama `:cloud` model, therefore counts as local in the image.
-If you point a tier at such a backend, give it a `3-*` name or keep it out of bands that must
-stay on your machine.
+**What counts as a cloud tier.** The published source: a `3-*` tier, one flagged
+`escalation_only`, or one whose `fleet_config.json` entry says `machine: "cloud"` or a hosted
+backend `type` (`anthropic`). The image: any tier whose backend is not `ollama`. An ollama backend
+on a remote host, or an ollama `:cloud` model, therefore counts as local in the image; give such a
+tier a `3-*` name or keep it out of bands that must stay on your machine.
 
 ### Thinking control for local reasoning models (v1.1)
 

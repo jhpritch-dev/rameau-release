@@ -39,7 +39,7 @@ def _env(monkeypatch):
     ("ssh to /home/alice/repo", "NIXPATH"),  # rameau-scan: allow user-home-path -- test fixture: the filter/redaction must detect this shape
     ("the box at 192.168.7.20 is down", "PRIVIP"),  # rameau-scan: allow -- test fixture: the filter/redaction must detect this shape
     ("tailscale peer 100.101.2.3", "CGNAT"),  # rameau-scan: allow -- test fixture: the filter/redaction must detect this shape
-    ("mail me at someone@northwind-labs.io", "EMAIL"),   # rc3: reserved example domains no longer hold
+    ("mail me at someone@zq7-fixture-mail.net", "EMAIL"),   # rc3: reserved example domains no longer hold
     (_PEM_FIXTURE, "PEM"),
     ("password = hunter2hunter2", "KEYVALUE"),
     ("api_key: " + "abcdef" + "123456", "KEYVALUE"),  # assembled at runtime: no key-shaped literal in the source
@@ -223,5 +223,6 @@ def test_e2e_direct_address_with_the_cloud_override_is_not_filtered(rig):
 def test_e2e_nothing_local_left_is_a_503_not_a_cloud_send(rig, monkeypatch):
     monkeypatch.setattr(main.settings, "current_mode", OperatingMode.CLOUD_ONLY, raising=False)
     r = rig["post"](PRIVATE)
-    assert r.status_code == 503 and r.json()["error"] == "egress_hold_no_local_tier"
+    # v1.1-rc4 (review 3, S4): one refusal shape on every path -- the image's error object with its code.
+    assert r.status_code == 503 and r.json()["error"]["code"] == "EGRESS_HOLD_NO_LOCAL_TIER", r.text
     assert rig["dispatched"] == []

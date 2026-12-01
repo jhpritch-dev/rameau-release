@@ -45,7 +45,7 @@ def gate_text(text):
 # --- JWT -------------------------------------------------------------------------------------
 
 def test_jwt_kind_is_registered_and_hex_stays_last():
-    kinds = [k for k, _ in egress_guard._PATTERNS]
+    kinds = [k for k, *_ in egress_guard._PATTERNS]
     assert "JWT" in kinds, "JWT missing from _PATTERNS"
     assert "JWT" in egress_guard._SECRET_KINDS, "JWT in _PATTERNS but NOT in _SECRET_KINDS: inert at the gate"
     assert kinds[-1] == "HEXSECRET", "bare hex must stay last; order is %r" % (kinds,)
@@ -178,7 +178,9 @@ def _dispatch_to_tier_src():
 def test_main_calls_the_report_in_the_cloud_branch_after_the_gate():
     fn, _ = _dispatch_to_tier_src()
     for node in ast.walk(fn):
-        if isinstance(node, ast.If) and "is_cloud_tier_value" in ast.dump(node.test):
+        # v1.1-rc4: the gate keys on _cloud_tier (the definition every hold uses), not the 3- prefix alone
+        if isinstance(node, ast.If) and ("is_cloud_tier_value" in ast.dump(node.test)
+                                         or "'_cloud_tier'" in ast.dump(node.test)):
             calls = [ast.dump(c.func) for c in ast.walk(ast.Module(body=node.body, type_ignores=[]))
                      if isinstance(c, ast.Call)]
             gate_i = next((i for i, c in enumerate(calls) if "sanitize_messages_secrets" in c), None)
@@ -187,7 +189,7 @@ def test_main_calls_the_report_in_the_cloud_branch_after_the_gate():
             assert rep_i is not None, "the cloud branch never calls outbound_leak_report"
             assert rep_i > gate_i, "the report must run AFTER the gate"
             return
-    raise AssertionError("no `if ... is_cloud_tier_value(...)` block in dispatch_to_tier")
+    raise AssertionError("no `if ... _cloud_tier(...)` block in dispatch_to_tier")
 
 
 def test_main_never_logs_the_mapping():

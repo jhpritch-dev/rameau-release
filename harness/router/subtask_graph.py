@@ -349,6 +349,42 @@ def graph_hold(graph_id: str | None) -> str | None:
     with _EGRESS_HELD_LOCK:
         return _EGRESS_HELD_GRAPHS.get(graph_id)
 
+
+def cloud_leg_refusal(tier, messages, graph_id: str | None = None) -> str | None:
+    """Why a cloud leg may not be sent, or None. v1.1-rc4 (review 3, S3): the single check both leg paths
+    call -- _call_tier and the tool-loop branch in the leg executor. `tier` is a Tier or a tier string.
+    Reasons, in order: the air gap (C123), the graph's request was held (rc3), the leg's own messages
+    carry private material (C170). A non-cloud tier is never refused here. Never raises: an error HOLDS."""
+    try:
+        t = tier if isinstance(tier, Tier) else _TIER_ENUM_MAP.get(tier)
+        if t is None:
+            try:
+                t = Tier(tier)
+            except Exception:  # noqa: BLE001 -- an unknown tier is not a cloud tier here
+                return None
+        if t not in _OPENROUTER_FREE_TIERS and t not in _CLOUD_TIERS:
+            return None
+        if airgap.air_gapped():
+            log.warning("AIR_GAPPED_BLOCK: path=autopilot leg on %s refused (air-gapped)", t.value)
+            return "air_gapped"
+        _gh = graph_hold(graph_id)
+        if _gh:
+            log.warning("EGRESS_HOLD: leg on %s refused (graph %s held: %s); handled as a free-budget refusal",
+                        t.value, graph_id, _gh)
+            return "graph_hold"
+        try:
+            import privacy_filter as _pf
+            _pk = _pf.private_kinds(messages) if _pf.filter_enabled() else []
+        except Exception:  # noqa: BLE001
+            _pk = ["SCAN_ERROR"]
+        if _pk:
+            log.warning("PRIVACY_HOLD: leg on %s refused (kinds=%s); handled as a free-budget refusal",
+                        t.value, ",".join(_pk))
+            return "privacy"
+        return None
+    except Exception:  # noqa: BLE001
+        return "scan_error"
+
 _CLOUD_COST_PER_TOKEN = {
     Tier.T3_CLAUDE: 3.0 / 1_000_000,
     Tier.T3_GEMINI: 3.0 / 1_000_000,   # 2026-09-16: dispatched via anthropic_chat_completion
@@ -1103,35 +1139,11 @@ async def _call_tier(
         _think = False
     # All other tiers: _think stays None (field not sent)
 
-    if (tier in _OPENROUTER_FREE_TIERS or tier in _CLOUD_TIERS) and airgap.air_gapped():
-        # C123 (2026-10-13): the air gap refuses every AUTOPILOT cloud leg. main.py enforces the gap
-        # only where it composes a cascade, and these legs never pass there. The empty tuple is the
-        # one the budget and paid-leg refusals below return, so every caller already handles it.
-        log.warning("AIR_GAPPED_BLOCK: path=autopilot leg on %s refused (air-gapped)", tier.value)
+    # v1.1-rc4 (review 3, S3): the air gap, the graph hold and the per-leg privacy scan live in ONE
+    # function, cloud_leg_refusal, which the leg tool-loop branch calls too. They used to sit here only,
+    # so a tool-capable cloud leg (BIFROST_LEG_TOOL_LOOP=1) skipped every one of them.
+    if cloud_leg_refusal(tier, messages, graph_id):
         return "", "", 0, 0.0, {}
-    if tier in _OPENROUTER_FREE_TIERS or tier in _CLOUD_TIERS:
-        # C170 (2026-11-23): PRIVACY HOLD for automated graph legs -- the C169 filter, which only ran on
-        # chat_completions. A leg carrying private material is refused with EXACTLY the free-budget refusal's
-        # shape, so every caller already handles it (no new failure mode). Graph legs have no exempt
-        # source: they are automated by construction. BIFROST_PRIVACY_FILTER=off disables the scan here too.
-        # v1.1-rc3 (review 2, SF1): it now runs ahead of BOTH cloud branches -- it sat inside the free-tier
-        # branch only, so a paid leg was guarded by _ALLOW_PAID_CLOUD_LEGS alone -- and it also refuses
-        # every cloud leg of a graph whose submitted request was held (graph_hold), not only legs whose
-        # own rewritten text still matches.
-        _gh = graph_hold(graph_id)
-        if _gh:
-            log.warning("EGRESS_HOLD: leg on %s refused (graph %s held: %s); handled as a free-budget refusal",
-                        tier.value, graph_id, _gh)
-            return "", "", 0, 0.0, {}
-        try:
-            import privacy_filter as _pf
-            _pk = _pf.private_kinds(messages) if _pf.filter_enabled() else []
-        except Exception:
-            _pk = ["SCAN_ERROR"]
-        if _pk:
-            log.warning("PRIVACY_HOLD: leg on %s refused (kinds=%s); handled as a free-budget refusal",
-                        tier.value, ",".join(_pk))
-            return "", "", 0, 0.0, {}
     if tier in _OPENROUTER_FREE_TIERS:
         # 2026-09-07 (v423): the OpenRouter :free tiers. Before this branch existed the
         # cloud path below called Anthropic for EVERY cloud tier, with no model argument --
@@ -2368,7 +2380,10 @@ async def _execute_async(state: SubtaskState) -> dict:
     _t0 = _time.perf_counter()
     _leg_tool_loop: dict | None = None
     try:
-        if _leg_should_use_tool_loop(tier):
+        # v1.1-rc4 (review 3, S3): a cloud leg the hold refuses never enters the tool loop; it falls to
+        # _call_tier, which refuses it through the same cloud_leg_refusal.
+        if _leg_should_use_tool_loop(tier) and not cloud_leg_refusal(
+                tier, messages, getattr(spec, "graph_id", None)):
             # Tool-capable leg (e.g. tier 2.5): run the server-side tool loop so the leg
             # can call MCP tools and we capture the per-leg trajectory. Bridge: _call_tier
             # is NOT a valid backend_dispatch_fn (wrong arity / string tier / no tools), so
