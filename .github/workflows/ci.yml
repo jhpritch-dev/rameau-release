@@ -193,6 +193,33 @@ jobs:
           set -euo pipefail
           python3 tools/scan_private_literals.py --root "$GITHUB_WORKSPACE" --audit
 
+      - name: unit-test the deny-list gate
+        run: |
+          set -euo pipefail
+          python3 -m pytest "$GITHUB_WORKSPACE/tools/test_scan_denylist.py" -q
+
+      - name: maintainer deny-list (tree and full history)
+        # v1.1-rc2, review finding B1: real maintainer addresses reached a PR as "test fixtures"
+        # because the step above honours `rameau-scan: allow`. This gate honours no marker. Its
+        # list is the maintainer's own identifiers and is NOT in this repository -- committing it
+        # here would publish it -- so it arrives as the repository secret RAMEAU_DENYLIST (the
+        # file's text). Where the secret is not available (a fork's pull request, or before the
+        # maintainer sets it) the scanner prints SKIP; the maintainer's pre-push hook runs the
+        # same gate locally from a list outside the repository (RAMEAU_DENYLIST or
+        # `git config rameau.denylist`). History is scanned from the commit this gate arrived on;
+        # what precedes it predates the gate, is already public, and is not rewritten.
+        env:
+          DENYLIST_TEXT: ${{ secrets.RAMEAU_DENYLIST }}
+          DENYLIST_HISTORY_BASE: 8269040c03d7744f7d9177f74c66004d5801c157
+        run: |
+          set -euo pipefail
+          if [ -n "${DENYLIST_TEXT:-}" ]; then
+            printf '%s\n' "$DENYLIST_TEXT" > "$RUNNER_TEMP/denylist.txt"
+            export RAMEAU_DENYLIST="$RUNNER_TEMP/denylist.txt"
+          fi
+          python3 tools/scan_denylist.py --root "$GITHUB_WORKSPACE" --tree \
+            --history HEAD "^$DENYLIST_HISTORY_BASE" --skip-identity
+
       - name: upload findings
         if: always()
         # v7, not v4: v4 is a Node 20 action. That was NOT visible until
