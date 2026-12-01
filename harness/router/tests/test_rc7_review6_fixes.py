@@ -266,6 +266,17 @@ def test_mask_reads_the_original_reviewers_case():
         assert verdict == "sent" and key not in payload, pad
 
 
+def test_hex_context_window_is_64_characters_known_miss():
+    """README: HEXSECRET needs a credential word in the 64 characters before the hex run. Further back on the
+    same line it is a documented known miss -- and the hold and the mask agree about it (the reviewer's probe
+    at gaps 54..66)."""
+    key = _hex(40, "rc7win")
+    near = "auth " + "x" * 50 + " " + key
+    far = "auth " + "x" * 70 + " " + key
+    assert "HEXSECRET" in _kinds(near) and _gate([{"role": "user", "content": near}])[1].count(key) == 0
+    assert _kinds(far) == []
+
+
 def test_mask_fuzz_interleaved_secrets():
     """Random interleavings of several credentials and filler: every value the hold's predicates find in the
     ORIGINAL text is absent from what the gate sends."""

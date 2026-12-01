@@ -163,7 +163,7 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models never receive `think: false`.
   host, or an ollama `:cloud` model, counts as local in the image.
 - **Filter misses, by design:** home-relative paths (`~/...`), paths under `/root/`, Windows paths
   outside `\Users\`, an unquoted literal shaped like an identifier (`DB_PASSWORD=my_pass_1`), a hex
-  key with no credential word before it on its line, a provider key written with a zero-width or
+  key with no credential word in the 64 characters before it on its line, a provider key written with a zero-width or
   full-width character inside it, a connection-URL password containing `/`, a short flag
   (`mysql -p...`), a credential in a sentence with no assignment, a YAML block scalar
   (`password: |`), PowerShell `ConvertTo-SecureString "..."`, a Java-style setter, a Python tuple, a
