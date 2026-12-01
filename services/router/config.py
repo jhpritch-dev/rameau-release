@@ -41,7 +41,7 @@ class Tier(str, Enum):
     T2 = "2"
     T2_5 = "2.5"
     T3_CLAUDE = "3-claude"
-    T3_GEMINI = "3-gemini"
+    T3_GEMINI = "3-gemini"   # retired in v1.1: no backend, in no cascade; kept so policy still sees it as cloud
     T3_FAST = "3-fast"
 
 
@@ -96,11 +96,6 @@ TIER_BACKENDS = {
         "type": "anthropic",
         "model": "claude-sonnet-4-5-20250929",
     },
-    Tier.T3_GEMINI: {
-        "type": "openai_compat",
-        "provider": "gemini",
-        "model": "gemini-2.5-flash",
-    },
     Tier.T3_FAST: {
         "type": "openai_compat",
         "provider": "groq",
@@ -125,7 +120,7 @@ CASCADE_TABLES = {
     OperatingMode.WORKSHOP: {
         ComplexityBand.TRIVIAL:  [Tier.T1A_HEARTH, Tier.T1A_CODER],
         ComplexityBand.MODERATE: [Tier.T1A_HEARTH, Tier.T1A_CODER, Tier.T1B, Tier.T3_FAST],
-        ComplexityBand.COMPLEX:  [Tier.T3_GEMINI],
+        ComplexityBand.COMPLEX:  [Tier.T3_CLAUDE],
         ComplexityBand.FRONTIER: [Tier.T3_CLAUDE],
     },
     OperatingMode.WORKSHOP_OFFLINE: {
@@ -137,13 +132,13 @@ CASCADE_TABLES = {
     OperatingMode.CLOUD_PLUS: {
         ComplexityBand.TRIVIAL:  [Tier.T1A_HEARTH],
         ComplexityBand.MODERATE: [Tier.T1A_HEARTH, Tier.T3_FAST],
-        ComplexityBand.COMPLEX:  [Tier.T3_GEMINI],
+        ComplexityBand.COMPLEX:  [Tier.T3_CLAUDE],
         ComplexityBand.FRONTIER: [Tier.T3_CLAUDE],
     },
     OperatingMode.CLOUD_ONLY: {
         ComplexityBand.TRIVIAL:  [Tier.T3_FAST],
         ComplexityBand.MODERATE: [Tier.T3_FAST],
-        ComplexityBand.COMPLEX:  [Tier.T3_GEMINI],
+        ComplexityBand.COMPLEX:  [Tier.T3_CLAUDE],
         ComplexityBand.FRONTIER: [Tier.T3_CLAUDE],
     },
 }
