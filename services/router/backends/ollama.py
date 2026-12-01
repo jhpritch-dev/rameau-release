@@ -22,10 +22,16 @@ async def ollama_chat_completion(
     stream: bool = True,
     temperature: float = 0.7,
     max_tokens: int | None = None,
+    think: bool | None = None,
     **kwargs,
 ) -> dict | AsyncIterator[str]:
     """
     Send a chat completion request to Ollama's OpenAI-compatible API.
+
+    think: None (the default) leaves the request exactly as before -- the OpenAI-compatible
+    /v1/chat/completions passthrough, no think field. True or False is sent as ollama's
+    top-level `think` field, and because the /v1 shim IGNORES that field the request then
+    goes to the native /api/chat endpoint and is translated back to OpenAI format.
 
     Returns:
         If stream=False: Complete response dict (OpenAI format).
@@ -44,6 +50,12 @@ async def ollama_chat_completion(
     }
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
+
+    if think is not None:
+        payload["think"] = bool(think)
+        if stream:
+            return _stream_ollama_native_chat(url, payload)
+        return await _request_ollama_native_chat(url, payload)
 
     if stream:
         return _stream_ollama(url, payload)
@@ -152,6 +164,125 @@ async def _stream_ollama_generate(
                             }],
                         })
                         yield f"data: {sse_data}\n\n"
+
+
+# ---------------------------------------------------------------------------
+# Internal: native /api/chat (used only when a think value is sent)
+# ---------------------------------------------------------------------------
+
+def _native_payload(payload: dict, stream: bool) -> dict:
+    """The /api/chat body for an OpenAI-shaped payload. Options are nested there."""
+    native = {"model": payload["model"], "messages": payload["messages"], "stream": stream,
+              "think": payload["think"]}
+    opts = {}
+    if "temperature" in payload:
+        opts["temperature"] = payload["temperature"]
+    if payload.get("max_tokens"):
+        opts["num_predict"] = payload["max_tokens"]
+    if opts:
+        native["options"] = opts
+    return native
+
+
+def _promotable(content: str, thinking: str, done_reason: str) -> bool:
+    """An all-reasoning reply: nothing visible, something in the thinking channel, and the
+    model STOPPED of its own accord. A reply cut off mid-thinking (done_reason "length")
+    keeps its empty content so a truncated chain of thought is never dressed up as an
+    answer."""
+    return (not content) and bool(thinking) and done_reason != "length"
+
+
+async def _stream_ollama_native_chat(url: str, payload: dict) -> AsyncIterator[str]:
+    """Stream from /api/chat and translate its NDJSON lines to OpenAI chat-completion SSE.
+
+    STREAM/NON-STREAM PARITY: the native stream carries reasoning in message.thinking. A
+    reply that spends every token there would otherwise arrive as zero content deltas at
+    stream=True while the non-streaming path below promotes it -- which outcome a caller got
+    would depend on nothing but the stream flag. So the thinking text is accumulated and,
+    when the stream ends having emitted no content, sent as one content chunk marked
+    `_bifrost_reasoning_promoted`.
+    """
+    native_url = url.replace("/v1/chat/completions", "/api/chat")
+    chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+    created = int(time.time())
+    model = payload["model"]
+
+    def _chunk(delta: dict, finish_reason=None, **extra) -> str:
+        body = {"id": chunk_id, "object": "chat.completion.chunk", "created": created,
+                "model": model,
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]}
+        body.update(extra)
+        return f"data: {json.dumps(body)}\n\n"
+
+    role_sent = False
+    content_sent = False
+    thinking_parts: list[str] = []
+    async with httpx.AsyncClient(timeout=settings.ollama_timeout) as client:
+        async with client.stream("POST", native_url, json=_native_payload(payload, True)) as response:
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if not line.strip():
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                msg = obj.get("message") or {}
+                token = msg.get("content") or ""
+                thought = msg.get("thinking")
+                if isinstance(thought, str) and thought:
+                    thinking_parts.append(thought)
+                if not role_sent:
+                    yield _chunk({"role": "assistant"})
+                    role_sent = True
+                if token:
+                    content_sent = True
+                    yield _chunk({"content": token})
+                if obj.get("done"):
+                    done_reason = obj.get("done_reason") or "stop"
+                    thinking = "".join(thinking_parts)
+                    if _promotable("x" if content_sent else "", thinking, done_reason):
+                        yield _chunk({"content": thinking}, _bifrost_reasoning_promoted=True,
+                                     _bifrost_reasoning_field="thinking")
+                    pt, ct = obj.get("prompt_eval_count", 0), obj.get("eval_count", 0)
+                    yield _chunk({}, done_reason,
+                                 usage={"prompt_tokens": pt, "completion_tokens": ct,
+                                        "total_tokens": pt + ct})
+                    yield "data: [DONE]\n\n"
+                    return
+
+
+async def _request_ollama_native_chat(url: str, payload: dict) -> dict:
+    """Non-streaming /api/chat, translated to an OpenAI chat.completion. Same promotion rule
+    as the streaming translator, so both paths answer the same reply the same way."""
+    native_url = url.replace("/v1/chat/completions", "/api/chat")
+    async with httpx.AsyncClient(timeout=settings.ollama_timeout) as client:
+        response = await client.post(native_url, json=_native_payload(payload, False))
+        response.raise_for_status()
+        data = response.json()
+    msg = data.get("message") or {}
+    content = msg.get("content") or ""
+    thinking = msg.get("thinking") or ""
+    done_reason = data.get("done_reason") or "stop"
+    out_msg = {"role": "assistant", "content": content}
+    if thinking:
+        out_msg["reasoning_content"] = thinking
+    result = {
+        "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": payload["model"],
+        "choices": [{"index": 0, "message": out_msg, "finish_reason": done_reason}],
+        "usage": {
+            "prompt_tokens": data.get("prompt_eval_count", 0),
+            "completion_tokens": data.get("eval_count", 0),
+            "total_tokens": data.get("prompt_eval_count", 0) + data.get("eval_count", 0),
+        },
+    }
+    if _promotable(content, thinking, done_reason):
+        out_msg["content"] = thinking
+        result["_bifrost_reasoning_promoted"] = True
+    return result
 
 
 # ---------------------------------------------------------------------------

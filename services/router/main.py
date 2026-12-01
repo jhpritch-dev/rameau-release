@@ -50,6 +50,7 @@ from strategies import two_pass_stream, select_local_tier
 from review_prompts import get_review_provider
 from commands import handle_command
 from metrics import metrics, MetricsCollector, RoutingEvent
+import privacy_filter  # egress hold: private material / X-Bifrost-Egress: local stay local
 from config import classifier_config
 
 # The routing cache. OFF unless BIFROST_ROUTING_CACHE_SERVE is set in the environment, and
@@ -175,12 +176,60 @@ def get_cascade(band: ComplexityBand) -> list[Tier]:
     return table.get(band, [])
 
 
+def is_cloud_tier(tier: Tier) -> bool:
+    """A tier whose backend is not a local ollama instance sends the prompt off the machine."""
+    return TIER_BACKENDS.get(tier, {}).get("type") != "ollama"
+
+
+def think_for_tier(tier: Tier, caller_thinking: bool | None) -> bool | None:
+    """The ollama `think` value for one dispatch; None means "omit the field" (v1 behavior).
+
+    A tier opts in by declaring "thinking" in its TIER_BACKENDS entry:
+      "thinking": True    the model can reason; think defaults to False (so the token budget
+                          is not spent on a side channel) and a caller's "thinking": true
+                          turns it on.
+      "thinking": False   reasoning off for this tier; a caller's "thinking": true is not
+                          honored.
+      (absent)            undeclared: the field is omitted, exactly as v1 did, unless the
+                          caller sends an explicit "thinking": false.
+    An explicit caller "thinking": false always reaches the model as think=False.
+
+    Two exceptions keep the omission, because think=False does not switch reasoning off for
+    them and makes the reply worse:
+      gpt-oss (harmony): think=False with format= returns empty content AND empty thinking.
+      any model named in BIFROST_THINK_OMIT_MODELS (comma list of case-insensitive substrings
+      of the model string; default empty) -- a model whose chat template prefills <think>
+      reasons anyway and returns the reasoning inside content. For these the router's own
+      DEFAULT omits think; an explicit caller false is still sent, for templates fixed to
+      honor it.
+    """
+    backend = TIER_BACKENDS.get(tier, {})
+    model = str(backend.get("model") or "").lower()
+    declared = backend.get("thinking")
+    if "gpt-oss" in model:
+        return True if (caller_thinking is True and declared is True) else None
+    if caller_thinking is False:
+        return False
+    if caller_thinking is True:
+        if declared is True:
+            return True
+        return False if declared is False else None
+    if declared is None:
+        return None
+    omit = [s.strip().lower() for s in os.environ.get("BIFROST_THINK_OMIT_MODELS", "").split(",")
+            if s.strip()]
+    if model and any(s in model for s in omit):
+        return None
+    return False
+
+
 async def dispatch_to_tier(
     tier: Tier,
     messages: list[dict],
     stream: bool,
     temperature: float,
     max_tokens: int | None,
+    caller_thinking: bool | None = None,
 ) -> dict | AsyncIterator[str]:
     """Dispatch a request to a specific tier's backend."""
     backend = TIER_BACKENDS[tier]
@@ -193,6 +242,7 @@ async def dispatch_to_tier(
             stream=stream,
             temperature=temperature,
             max_tokens=max_tokens,
+            think=think_for_tier(tier, caller_thinking),
         )
     elif backend_type == "anthropic":
         return await anthropic_chat_completion(
@@ -284,6 +334,9 @@ async def chat_completions(request: Request):
     temperature = body.get("temperature", 0.7)
     max_tokens = body.get("max_tokens")
     model_hint = body.get("model", "")
+    # Only a JSON boolean counts: absent, null, 0 or "" leave the v1 behavior untouched.
+    _thinking = body.get("thinking")
+    caller_thinking = _thinking if isinstance(_thinking, bool) else None
 
     # --- Slash command interception ---
     user_prompt = extract_user_prompt(messages)
@@ -343,6 +396,40 @@ async def chat_completions(request: Request):
         )
     cascade = get_cascade(band)
 
+    # EGRESS HOLD. When the messages carry private material (privacy_filter.py: credentials,
+    # private addresses, user paths, operator terms from BIFROST_PRIVACY_TERMS) or the caller
+    # sends X-Bifrost-Egress: local, every cloud tier is dropped from the cascade and the
+    # request is served locally. Without this, a failing local tier hands the private prompt
+    # to the next tier in the cascade, which may be a cloud one. Nothing local left -> 503,
+    # never a cloud send.
+    egress_hold = privacy_filter.egress_decision(
+        messages,
+        request.headers.get("X-Bifrost-Source", ""),
+        request.headers.get("X-Bifrost-Egress"),
+    )
+    if egress_hold:
+        _pre_n = len(cascade)
+        cascade = [t for t in cascade if not is_cloud_tier(t)]
+        log.info(f"EGRESS_HOLD {egress_hold}: dropped {_pre_n - len(cascade)} cloud tier(s); "
+                 f"band={band.value}")
+        if not cascade:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "message": (
+                            f"No local tier is available for {band.value} in "
+                            f"{settings.current_mode.value} mode, and this request may not "
+                            f"leave the machine ({egress_hold.split(':')[0]})."
+                        ),
+                        "type": "bifrost_routing_error",
+                        "code": "EGRESS_HOLD_NO_LOCAL_TIER",
+                        "band": band.value,
+                        "hold": egress_hold.split(":")[0],
+                    }
+                },
+            )
+
     if settings.log_routing_decisions:
         log.info(
             f"ROUTE: band={band.value} confidence={classification.confidence:.2f} "
@@ -376,6 +463,8 @@ async def chat_completions(request: Request):
     use_two_pass = (
         strategy == RoutingStrategy.TWO_PASS
         and band_order.index(band) >= band_order.index(min_band_for_two_pass)
+        # TWO_PASS sends the prompt to a cloud reviewer; a held request stays INTERACTIVE.
+        and not egress_hold
     )
 
     if use_two_pass:
@@ -433,6 +522,7 @@ async def chat_completions(request: Request):
                 stream=stream,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                caller_thinking=caller_thinking,
             )
 
             latency_ms = (time.time() - t_start) * 1000
@@ -475,16 +565,23 @@ async def chat_completions(request: Request):
                 )
                 return resp
             else:
-                # Non-streaming — latency is real since we awaited the full response
-                metrics.record(RoutingEvent(
-                    timestamp=time.time(),
-                    band=band,
-                    tier=tier,
-                    latency_ms=latency_ms,
-                    success=True,
-                    escalated=escalated,
-                    escalation_from=cascade[0] if escalated else None,
-                ))
+                # Non-streaming — latency is real since we awaited the full response.
+                # Recording the reply must never fail the request: an exception here used to
+                # reach the `except` below, which ESCALATED -- the same request re-ran on the
+                # next tier although this one had answered.
+                try:
+                    metrics.record(RoutingEvent(
+                        timestamp=time.time(),
+                        band=band,
+                        tier=tier,
+                        latency_ms=latency_ms,
+                        success=True,
+                        escalated=escalated,
+                        escalation_from=cascade[0] if escalated else None,
+                    ))
+                except Exception as _m_exc:
+                    log.warning(f"metrics record failed ({type(_m_exc).__name__}); "
+                                f"the reply from tier={tier.value} is still delivered")
                 response = JSONResponse(content=result)
                 add_routing_headers(response, band, tier, classification)
                 return response
@@ -603,13 +700,15 @@ async def list_models():
             "id": "bifrost-coder",
             "object": "model",
             "owned_by": "bifrost",
-            "description": "Direct to Tier 1a-coder (qwen2.5-coder:7b)",
+            # Derived from TIER_BACKENDS, never hand-typed: a hand-typed description kept
+            # advertising a model after the tier was repointed.
+            "description": f"Direct to Tier 1a-coder ({TIER_BACKENDS[Tier.T1A_CODER]['model']})",
         },
         {
             "id": "bifrost-cloud",
             "object": "model",
             "owned_by": "bifrost",
-            "description": "Direct to Tier 3-Claude",
+            "description": f"Direct to Tier 3-Claude ({TIER_BACKENDS[Tier.T3_CLAUDE]['model']})",
         },
     ]
     return {"object": "list", "data": models}
