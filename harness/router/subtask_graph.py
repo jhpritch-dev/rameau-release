@@ -1099,6 +1099,19 @@ async def _call_tier(
             _fb = _get_free_budget()
         except Exception:
             _fb = None
+        # C170 (2026-11-23): PRIVACY HOLD for automated graph legs -- the C169 filter, which only ran on
+        # chat_completions. A leg carrying private material is refused with EXACTLY the free-budget refusal's
+        # shape below, so every caller already handles it (no new failure mode). Graph legs have no exempt
+        # source: they are automated by construction. BIFROST_PRIVACY_FILTER=off disables it here too.
+        try:
+            import privacy_filter as _pf
+            _pk = _pf.private_kinds(messages) if _pf.filter_enabled() else []
+        except Exception:
+            _pk = ["SCAN_ERROR"]
+        if _pk:
+            log.warning("PRIVACY_HOLD: leg on %s refused (kinds=%s); handled as a free-budget refusal",
+                        tier.value, ",".join(_pk))
+            return "", "", 0, 0.0, {}
         if _fb is not None:
             _d = _fb.check(tier.value)
             if not _d.allow:
@@ -1989,7 +2002,8 @@ _REDACT_OPERATORS = _names_from_env("BIFROST_REDACT_OPERATORS")
 _REDACT_HOSTS = _names_from_env("BIFROST_REDACT_HOSTS")
 
 _KB_REDACTIONS = [
-    (_re.compile(r"\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})\b"), "[internal address]"),
+    # R12: the 172.16-31 private block added -- it was the one RFC1918 block this list missed.
+    (_re.compile(r"\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b"), "[internal address]"),
     (_re.compile(r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b"),
      "[internal address]"),
     (_re.compile(r"\bRAMEAU\b", _re.I), "[another project]"),

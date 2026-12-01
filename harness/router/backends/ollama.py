@@ -305,7 +305,11 @@ async def ollama_chat_completion(
         # /api/generate FIM path below, where completing to nothing is legitimate and a
         # refusal would turn 'no suggestion' into a 502 in the editor. guard_stream
         # tracks tool-call chunks itself, so the tools branch below stays safe.
-        if think is not None or (tools is None and tool_choice is None):
+        # 2026-11-17: a tools-bearing stream ALWAYS takes the /v1 passthrough. The native
+        # builder below copies no tools and relays no tool_calls, so sending a tools request
+        # there drops the tools silently. Since 5b09441 tier 2 carries think=False, and that
+        # alone routed every opencode request here: 0 tool calls from 2026-10-28.
+        if tools is None and tool_choice is None:
             return guard_stream(_stream_ollama_native_chat(url, payload),
                                 endpoint=url, model=model, empty_is_wedged=True)
         return guard_stream(_stream_ollama(url, payload), endpoint=url, model=model,
@@ -524,6 +528,9 @@ async def _stream_ollama_native_chat(url: str, payload: dict) -> AsyncIterator[s
     created = int(time.time())
     model = payload["model"]
     role_sent = False
+    # STREAM/NON-STREAM PARITY (2026-10-31): see the promotion block at `if done`.
+    content_sent = False
+    thinking_parts = []
     async with httpx.AsyncClient(timeout=settings.ollama_timeout) as client:
         async with client.stream("POST", native_url, json=native_payload) as response:
             response.raise_for_status()
@@ -536,6 +543,11 @@ async def _stream_ollama_native_chat(url: str, payload: dict) -> AsyncIterator[s
                     continue
                 msg = obj.get("message") or {}
                 token = msg.get("content", "")
+                # The native stream carries reasoning in its own field. Reading only
+                # `content` is what made an all-thinking reply look like a void.
+                _think = msg.get("thinking")
+                if isinstance(_think, str) and _think:
+                    thinking_parts.append(_think)
                 done = obj.get("done", False)
                 if not role_sent:
                     role_chunk = {
@@ -548,6 +560,7 @@ async def _stream_ollama_native_chat(url: str, payload: dict) -> AsyncIterator[s
                     yield f"data: {json.dumps(role_chunk)}\n\n"
                     role_sent = True
                 if token:
+                    content_sent = True
                     delta_chunk = {
                         "id": chunk_id,
                         "object": "chat.completion.chunk",
@@ -557,6 +570,49 @@ async def _stream_ollama_native_chat(url: str, payload: dict) -> AsyncIterator[s
                     }
                     yield f"data: {json.dumps(delta_chunk)}\n\n"
                 if done:
+                    # STREAM/NON-STREAM PARITY (2026-10-31). The non-streaming builder
+                    # preserves message.thinking and coalesce_reasoning_into_content
+                    # promotes it into empty content, setting
+                    # _bifrost_reasoning_promoted. THIS translator read only
+                    # message.content, so the identical reply -- every token spent in the
+                    # thinking channel, done_reason "stop" -- arrived as zero content
+                    # deltas and guard_stream refused it as a WEDGED INSTANCE.
+                    #
+                    # Measured 2026-10-31 through the router's own modules on one live
+                    # response (content 0 B, thinking 800 B, done_reason stop, 218 tokens
+                    # billed): shaped as the non-stream builder shapes it it PASSES the
+                    # wedge check with promoted=True field=thinking; with the side channel
+                    # dropped it WEDGES. Which one a caller got depended on nothing but
+                    # the stream flag -- issue #98 in the other direction.
+                    #
+                    # SCOPED TO done_reason != "length" ON PURPOSE, and this is a
+                    # requirement rather than caution. A stream truncated MID-THINKING
+                    # must keep empty content and its "length" finish so the
+                    # chain-of-thought is not dressed up as an answer: that is what
+                    # tests/test_stream_cot_truncation.py owns, and degenerate.py's
+                    # non-stream arm carries the same exemption. Only a reply that
+                    # STOPPED of its own accord having emitted nothing visible is
+                    # promoted, which is exactly the case the coalescer already handles
+                    # on the other path.
+                    _done_reason = obj.get("done_reason", "stop")
+                    if (not content_sent and thinking_parts
+                            and _done_reason != "length"):
+                        _promoted = "".join(thinking_parts)
+                        log.info(
+                            "stream coalesce: promoting %d chars of message.thinking "
+                            "into empty content (done_reason=%s)",
+                            len(_promoted), _done_reason)
+                        yield "data: %s\n\n" % json.dumps({
+                            "id": chunk_id,
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": model,
+                            "choices": [{"index": 0,
+                                         "delta": {"content": _promoted},
+                                         "finish_reason": None}],
+                            "_bifrost_reasoning_promoted": True,
+                            "_bifrost_reasoning_field": "thinking",
+                        })
                     final_chunk = {
                         "id": chunk_id,
                         "object": "chat.completion.chunk",

@@ -81,6 +81,9 @@ def test_autopilot_free_leg_masks_a_credential(monkeypatch):
 
     monkeypatch.setattr(oc, "openai_compat_chat_completion", fake_oc)
     monkeypatch.setattr(free_tier_budget, "get_budget", lambda: None)
+    # C170: with the privacy hold ON this leg is refused before the masker (SECRET is a private kind). This test
+    # pins the MASKER -- the second line of defence when the hold is off -- so it switches the hold off.
+    monkeypatch.setenv("BIFROST_PRIVACY_FILTER", "off")
     msgs = [{"role": "user", "content": "use " + FAKE_KEY + " to call the API"}]
     text, _raw, _tok, _cost, _usage = asyncio.run(subtask_graph._call_tier("3-synthesis", msgs))
     assert "messages" in captured, "the free leg never reached openai_compat"

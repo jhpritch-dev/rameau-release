@@ -112,7 +112,8 @@ _PATTERNS: list[tuple[str, re.Pattern]] = [
     ("EMAIL",  re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")),
     ("WINPATH", re.compile(r"[A-Za-z]:\\Users\\[^\\/:*?\"<>|\r\n]+")),
     ("NIXPATH", re.compile(r"/(?:home|Users)/[^/\s\"':;,]+")),
-    ("PRIVIP", re.compile(r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b")),
+    # C174: the carrier-grade NAT range (CGNAT, used by overlay VPNs) added.
+    ("PRIVIP", re.compile(r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}\b")),
     # JSON Web Token, by SHAPE -- the rule lane-proven as u12 `jwtscan` (48 checks, 16 mutations):
     # exactly three dot-separated, non-empty base64url segments, the first opening "eyJ" (base64url
     # of '{"'). A ServiceAccount token is a JWT and carries no sk-/Bearer prefix, so it crossed to

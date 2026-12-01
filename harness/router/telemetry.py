@@ -967,6 +967,9 @@ def _ensure_routing_table(conn: sqlite3.Connection) -> None:
         "total_latency_ms REAL",
         "query_features TEXT",
         "response_mode TEXT",
+        # C169 -- why cloud tiers were dropped from a cascade-routed request:
+        # 'directed:local' (X-Bifrost-Egress: local) | 'privacy:<KINDS>' (privacy_filter); NULL = not held.
+        "egress_hold TEXT",
     ):
         try:
             conn.execute(f"ALTER TABLE routing_decisions ADD COLUMN {col_decl}")
@@ -992,6 +995,7 @@ class RoutingDecision(BaseModel):
     tokens_in:        int = 0
     tokens_out:       int | None = None       # v99 -- populated at completion
     total_latency_ms: float | None = None     # v99 -- populated at completion
+    egress_hold:      str | None = None       # C169 -- 'directed:local' | 'privacy:<KINDS>'; None = not held
 
 
 def write_routing_decision_sync(rd: RoutingDecision) -> None:
@@ -1003,13 +1007,14 @@ def write_routing_decision_sync(rd: RoutingDecision) -> None:
             "INSERT OR IGNORE INTO routing_decisions ("
             "decision_id, request_id, timestamp, machine, tier_chosen, "
             "routing_source, npu_pred, npu_conf, npu_latency_ms, rule_pred, "
-            "fallback_reason, agreed, model_called, tokens_in"
-            ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "fallback_reason, agreed, model_called, tokens_in, egress_hold"
+            ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 rd.decision_id, rd.request_id, rd.timestamp, rd.machine,
                 rd.tier_chosen, rd.routing_source, rd.npu_pred, rd.npu_conf,
                 rd.npu_latency_ms, rd.rule_pred, rd.fallback_reason,
                 agreed_int, rd.model_called, rd.tokens_in,
+                rd.egress_hold,
             ),
         )
         conn.commit()

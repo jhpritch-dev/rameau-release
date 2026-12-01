@@ -1256,8 +1256,31 @@ async def run_tool_loop(
             "Do not analyze the code from your own knowledge."
         ),
     }
-    _ins = 1 if (msgs and msgs[0].get("role") == "system") else 0
-    msgs.insert(_ins, _tool_directive)
+    # 2026-11-07: MERGED, not inserted at index 1. Tier 2.5 is Mistral Small 4, whose GGUF
+    # chat template accepts exactly ONE system message and only at index 0; a second one -- or
+    # one that is not first -- raises "Only user, assistant and tool roles are supported, got
+    # system" as a hard HTTP 500. Measured on the exact list this function used to build:
+    # caller-system + directive-at-1 -> 500; merged -> 200 with the tool call intact; and the
+    # no-caller-system case -> 200 either way.
+    #
+    # The ordering the old comment above asks for is PRESERVED: the caller's text still leads
+    # and the directive still follows it, now inside one message instead of two. The old
+    # placement was correct for harmony (gpt-oss), which tolerates stacked system messages.
+    #
+    # content may be a str or a list of chunks. A str is concatenated; a list gets a text chunk
+    # APPENDED, so a non-text part cannot be flattened away.
+    if msgs and msgs[0].get("role") == "system":
+        _head = msgs[0].get("content", "")
+        if isinstance(_head, str):
+            _merged = (_head + "\n\n" + _tool_directive["content"]) if _head \
+                else _tool_directive["content"]
+        elif isinstance(_head, list):
+            _merged = list(_head) + [{"type": "text", "text": _tool_directive["content"]}]
+        else:
+            _merged = _tool_directive["content"]
+        msgs[0] = {**msgs[0], "content": _merged}
+    else:
+        msgs.insert(0, _tool_directive)
 
     last_response: Optional[dict] = None
     successful_tool_calls = 0
