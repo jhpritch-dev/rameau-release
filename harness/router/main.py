@@ -85,6 +85,7 @@ from classifier import (classify, classify_with_npu, ClassificationResult,
                         detect_web_search_intent, detect_explicit_web_search, detect_kb_intent)
 from search_query import build_search_query, pick_search_category
 import content_fetch
+import offline_guard  # rc8 (review 7, B5): offline / air-gapped -> no outbound web request on any path
 from embed_similarity import embed_suggest  # npu-classifier-embed brief (2026-06-25): advisory second-signal
 from shadow_embed_guard import admit as _shadow_admit  # 2026-08-24: bound the advisory embed load on Hearth :11436
 # Phase B (2026-09-02): request-path serve for the routing cache. All policy lives in
@@ -171,11 +172,17 @@ _AIR_GAPPED_AT = None        # unix ts of the last API flip, else None
 _AIRGAP_LATCH = True         # True = cannot be cleared over the network
 
 
+_OFFLINE_MODES = (OperatingMode.JARVIS_OFFLINE, OperatingMode.WORKSHOP_OFFLINE)
+
+
 def _air_gapped() -> bool:
     """Current air-gap state. Structural offline modes enforce air-gap automatically."""
-    if settings.current_mode in (OperatingMode.JARVIS_OFFLINE, OperatingMode.WORKSHOP_OFFLINE):
+    if settings.current_mode in _OFFLINE_MODES:
         return True
     return _AIR_GAPPED
+
+
+offline_guard.set_probe(_air_gapped)
 
 
 def _cloud_tier(tier_value: str) -> bool:
@@ -409,6 +416,11 @@ _MODE_POLL_INTERVAL_S: float = 30.0
 # operator's mode change within one interval, which reads as the router ignoring you.
 _MODE_OVERRIDE_GRACE_S: float = 600.0
 _mode_override_until: float = 0.0
+# rc8 (review 7, B4): an OFFLINE mode an operator set with POST /mode is sticky -- the Arbiter follower
+# never moves the router out of it (the grace above only delayed that by 10 minutes, after which the
+# poll silently restored WORKSHOP and its cloud tiers). Only another POST /mode clears it. Memory only:
+# a restart starts from the configured mode -- BIFROST_AIR_GAPPED=true is the durable switch.
+_mode_operator_offline: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -692,6 +704,9 @@ async def _arbiter_mode_poll_loop() -> None:
             except ValueError:
                 log.warning(f"Arbiter reported unknown mode {confirmed!r}; keeping current")
                 continue
+            if (_mode_operator_offline and settings.current_mode in _OFFLINE_MODES
+                    and new_mode not in _OFFLINE_MODES):
+                continue                      # rc8: an operator's offline mode is never lifted by the poll
             if new_mode != settings.current_mode:
                 old = settings.current_mode
                 settings.current_mode = new_mode
@@ -2359,11 +2374,17 @@ async def chat_completions(request: Request):
     if user_prompt_stripped.startswith("/") or user_prompt_stripped.startswith("BIFROST_AUTOPILOT:"):
         user_prompt = user_prompt_stripped
     if user_prompt.startswith("/"):
+        # rc8 (review 7, S1): /ap and /autopilot run the AUTOPILOT graph -- they carry the request's hold
+        # (the same decision every routed request gets), so a `local` or private task never reaches a
+        # cloud leg.
+        _cmd_hold = _decide_hold(messages, request.headers.get("X-Bifrost-Source", "").strip().lower(),
+                                 privacy_filter.egress_header(request.headers), tools)
         cmd_result = await handle_command(
             user_prompt,
             settings,
             metrics,
             app.state.http_client,
+            egress_hold=_cmd_hold,
         )
         if cmd_result is not None:
             log.info(f"COMMAND: {user_prompt.split()[0]}")
@@ -3169,6 +3190,9 @@ async def chat_completions(request: Request):
         if _fire_web and _egress_hold:
             log.info(f"ENRICHMENT: web search skipped -- request held ({_egress_hold.split(':')[0]})")
             _fire_web = False
+        if _fire_web and offline_guard.refusal():
+            log.info("ENRICHMENT: web search skipped -- offline mode / air-gapped (rc8)")
+            _fire_web = False
         # 2026-09-29: KB used to ride on web intent. The block opens on _web_search_intent, and
         # _kb_task was unconditional inside it, so any prompt with a temporal word pulled five KB
         # chunks in. Measured on v460: kb_chunks=5 on every probe; "what is the current directory
@@ -3234,7 +3258,7 @@ async def chat_completions(request: Request):
             # CONTENT-FETCH (2026-07-05): SearXNG returns snippet listings only. When those snippets
             # are THIN, fetch the top pages for real substance to ground in -- conditional (only when
             # thin, preserves the fast path), cached + robots-honored, grounding-only.
-            if content_fetch.enabled() and _web_search_intent:
+            if content_fetch.enabled() and _web_search_intent and not offline_guard.refusal():
                 _snip_chars = sum(len(r.get("content") or "") for r in _search_results)
                 if _snip_chars < content_fetch.thin_threshold():
                     try:
@@ -4893,8 +4917,10 @@ async def set_mode(request: Request):
     old_mode = settings.current_mode
     settings.current_mode = new_mode
     # #58: hold off the Arbiter follower, or this change silently reverts within one poll.
-    global _mode_override_until
+    global _mode_override_until, _mode_operator_offline
     _mode_override_until = time.time() + _MODE_OVERRIDE_GRACE_S
+    # rc8 (review 7, B4): an offline mode set here stays until the next POST /mode (never the poll).
+    _mode_operator_offline = new_mode in _OFFLINE_MODES
     log.info(f"MODE CHANGE: {old_mode.value} ? {new_mode.value}")
     return {
         "previous": old_mode.value,
@@ -5313,9 +5339,16 @@ async def autopilot_submit(request: Request):
     # v1.1-rc3 (review 2, SF1): the same egress decision chat_completions makes. The submit endpoint
     # carries the caller's X-Bifrost-Source and X-Bifrost-Egress headers like any other request.
     _sub_src = request.headers.get("X-Bifrost-Source", "").strip().lower() or "autopilot-submit"
-    _sub_hold = _decide_hold(
-        messages if messages else [{"role": "user", "content": prompt}],
-        _sub_src, privacy_filter.egress_header(request.headers))
+    # rc8 (review 7, S2): decide on EVERYTHING the graph will run -- the messages AND the body's
+    # prompt / system (the graph runs `prompt`, which may come from the body beside a clean message).
+    _hold_msgs = list(messages) if isinstance(messages, list) else [{"role": "user", "content": messages}]
+    for _fld in ("prompt", "system"):
+        _v = body.get(_fld)
+        if _v:
+            _hold_msgs.append({"role": "user" if _fld == "prompt" else "system", "content": _v})
+    if prompt and not any(isinstance(m, dict) and m.get("content") == prompt for m in _hold_msgs):
+        _hold_msgs.append({"role": "user", "content": prompt})
+    _sub_hold = _decide_hold(_hold_msgs, _sub_src, privacy_filter.egress_header(request.headers))
 
     graph_id = str(_uuid.uuid4())
     with _AUTOPILOT_JOBS_LOCK:
@@ -5615,6 +5648,9 @@ async def _searxng_search(query: str, max_results: int = 3,
     page. Default is now "web" (bing and naver answer there); callers with a news-shaped
     prompt pass "news". Measured both ways against the live instance before changing.
     """
+    if offline_guard.refusal():
+        log.info("SEARXNG: not queried -- offline mode / air-gapped (rc8)")
+        return []
     try:
         params = {"q": query, "format": "json", "categories": category, "language": "en-US"}
         async with httpx.AsyncClient(timeout=8.0) as client:
@@ -5656,6 +5692,9 @@ async def search_endpoint(request: Request):
     GET  /search?q=<query>&n=<max_results>
     POST /search  body: {"q": "query", "n": 3}
     """
+    _offline = offline_guard.refusal()
+    if _offline:
+        return JSONResponse(status_code=403, content={"error": _offline, "code": "OFFLINE_NO_OUTBOUND"})
     if request.method == "POST":
         body = await _read_json_object(request)
         query = body.get("q", "").strip()
@@ -5915,6 +5954,9 @@ async def fetch_url(request: Request):
     """
     Fetch a URL, extract main content via trafilatura.
     """
+    _offline = offline_guard.refusal()
+    if _offline:
+        return JSONResponse(status_code=403, content={"error": _offline, "code": "OFFLINE_NO_OUTBOUND"})
     if _traf_extract is None:
         return JSONResponse(
             status_code=501,

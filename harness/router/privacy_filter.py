@@ -176,6 +176,9 @@ def _strings(value, out, depth=0, cred_key=None):
         raise _Unreadable("nesting too deep")
     if isinstance(value, str):
         out.append(value)
+        dec = _shapes.json_container(value)          # rc8 (review 7, B2): a JSON string's contents too
+        if dec is not None:
+            _strings(dec, out, depth + 1)
     elif isinstance(value, dict):
         for k, v in value.items():
             if isinstance(k, str):

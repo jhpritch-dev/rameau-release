@@ -467,11 +467,27 @@ Read this first; the rest of the section depends on it.
 1. **The guarantee is the `local` directive and the offline modes, not detection.** For data that must
    never leave your machine, send the request with **`X-Bifrost-Egress: local`**, or run the router in an
    **offline mode**: `WORKSHOP_OFFLINE` (image and published source) or `JARVIS_OFFLINE` (published
-   source), set with `POST /mode {"mode": "WORKSHOP_OFFLINE"}`; the published source also honours
-   `BIFROST_AIR_GAPPED=true`. A request held by the directive, or any request in an offline mode, has no
-   cloud tier in its cascade on the paths listed under "Where the hold is tested" -- that does not depend
-   on recognising what is in it. Tests assert that no offline-mode cascade contains a cloud tier, in both
-   trees (`test_offline_modes_have_no_cloud_tier`, `test_image_offline_mode_has_no_cloud_tier`).
+   source). What each one guarantees, on the paths listed under "Where the hold is tested":
+   - **`X-Bifrost-Egress: local`** (any value other than exactly `cloud`): the request has no cloud tier in
+     its cascade, its TWO_PASS review is not run, its AUTOPILOT legs (including `/ap` and `/autopilot` typed
+     in chat, from rc8) refuse every cloud leg, and it runs no web search -- whatever it contains.
+   - **An offline mode, or air-gap** (`BIFROST_AIR_GAPPED=true`, published source): **no cloud tier and no
+     outbound web request, on every path.** No cascade lists a cloud tier; the image's TWO_PASS never runs
+     its cloud review (rc8); and the published source makes no web search or page fetch -- the enrichment
+     search, `content_fetch`, `GET`/`POST /search`, `POST /fetch` (403 `OFFLINE_NO_OUTBOUND`) and the tool
+     loop's `web_search` tool are all refused (rc8). Tests assert each of these, in both trees
+     (`test_offline_modes_have_no_cloud_tier`, `test_image_offline_mode_has_no_cloud_tier`,
+     `test_offline_two_pass_never_reaches_a_cloud_reviewer`, `test_offline_*_no_outbound`).
+   - **The durable switch is the environment, not the API.** `POST /mode` (which needs the
+     `X-Bifrost-Control` token, below) changes the mode **in memory only**: a restart returns to the
+     configured mode. **Set `BIFROST_AIR_GAPPED=true` in the environment** (published source) for an
+     air-gap that survives a restart -- this is the recommended way to run offline. In the published
+     source an offline mode set with `POST /mode` is never lifted by the Arbiter follower (rc8); only
+     another `POST /mode` lifts it.
+   - **Control endpoints need a token.** `POST /mode`, `POST /strategy` and the chat command
+     `/review on|off` change routing for every later request, so they require the header
+     `X-Bifrost-Control` matching `BIFROST_CONTROL_TOKEN`: with no token configured they answer **503**
+     (closed), with a wrong or missing header **401** -- in both trees (the image from rc8).
 2. **The privacy filter is best-effort pattern matching.** It recognises the shapes in the table below and
    misses the ones listed under "Known misses" -- and, like any pattern matcher, formats nobody has listed
    yet. It keeps a request local when it recognises private material; it cannot promise to recognise all
@@ -539,7 +555,7 @@ cloud tier that reached a held cascade and logs it as a routing bug.
 
 **Not covered by a test, so best effort:** streaming responses (`"stream": true` -- they take the
 same routing code, but no test drives them through the matrix), `/v1/completions` (served by a
-fixed local tier), slash commands, and any endpoint or strategy not named above. If you rely on
+fixed local tier), slash commands other than `/ap` and `/autopilot` (tested from rc8), and any endpoint or strategy not named above. If you rely on
 the hold for one of these, test it in your deployment.
 
 **Internal re-dispatch.** Two components send a caller's request on to the router again: the A2A
@@ -550,7 +566,8 @@ requests; they set their own headers.
 
 #### What the filter catches
 
-Each row has a test in `harness/router/tests/test_rc7_review6_fixes.py`, `test_rc6_review5_fixes.py`,
+Each row has a test in `harness/router/tests/test_rc8_review7_fixes.py`, `test_rc7_review6_fixes.py`,
+`test_rc6_review5_fixes.py`,
 `test_rc5_review4_fixes.py`,
 `test_rc4_review3_fixes.py`, `test_rc3_review2_fixes.py` or `test_privacy_filter_rc2.py`. The credential
 rows are also held to a **false-positive budget**: a corpus of 114 ordinary developer snippets
@@ -558,14 +575,25 @@ rows are also held to a **false-positive budget**: a corpus of 114 ordinary deve
 git output) must produce no hold and no mask change (`FALSE_POSITIVE_CORPUS` in
 `test_rc6_review5_fixes.py`), and so must a second corpus of 85 snippets written by an independent
 reviewer (`REVIEWER_FALSE_POSITIVES` in `tests/rc7_corpora.py`); that reviewer's 26 realistic
-credential leaks must all hold and be fully masked (`REVIEWER_TRUE_POSITIVES`).
+credential leaks must all hold and be fully masked (`REVIEWER_TRUE_POSITIVES`). From rc8 a third
+reviewer's corpora are fixtures too (`tests/rc8_corpora.py`): 71 ordinary snippets and 15 type annotations
+must not hold, and 39 of its 40 credential leaks must hold and never be sent in the clear in each of four
+contexts -- plain content, tool-call arguments as a JSON string and as an object, and a `tool_result` (the
+fortieth, a `Cookie:` header, is a pinned known miss).
+
+**Text inside another string (rc8).** A tool call's `arguments` is a JSON *string*; text pasted into it,
+or into a log line or a JSON value, carries its line breaks as the two characters `\n` (and `\t`,
+`\r`). The filter reads such text both ways: a string that holds a JSON object or array is decoded and
+its contents scanned (and, in the published source, masked through the decoded structure and re-encoded),
+and a literal `\n`, `\t` or `\r` counts as a line break for `KEYVALUE`, Dockerfile `ENV`, PHP `define`
+and `AUTHHEADER` -- so `...\nSECRET_KEY = '...'` holds like the unescaped line.
 
 | kind | catches | does not hold (documentation stand-ins, code) |
 |---|---|---|
-| `SECRET` | provider keys: `sk-ant-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`, `sk-None-`, legacy `sk-`, `github_pat_`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `glpat-`, `AIza...`, `hf_...`, `sk_live_`/`sk_test_`/`rk_live_`, `xoxb-`/`xoxp-`/..., `AKIA`/`ASIA` key ids, `sk-or-v1-`, `npm_`, Google `ya29.` access tokens | a provider prefix over a run of `x`, `X`, `*` or `0` (`sk-xxxxxxxx...`, `ghp_XXXX...`); a provider's own documentation key (AWS's example key id and secret, which end in `EXAMPLE` / `EXAMPLEKEY`; anything containing `EXAMPLE`) |
-| `KEYVALUE` | an assignment (`=`, `:` or `=>`) to a key that ENDS in a credential word, with a literal value of two characters or more: `password`, `DB_PASSWORD`, `DB_PASS`, `MYSQL_PWD`, `POSTGRES_PASSWORD:`, `passphrase`, `client_secret`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `"api-key": "..."`; camelCase keys (`clientSecret`, `accessToken`, `dbPassword`, `apiToken`, `openaiApiKey`); glued keys (`PGPASSWORD`, `apikey`); PHP/Ruby `'password' => '...'`; a long command-line flag with its value (`--password X`, `--token=X`, `--api-key "X"`); a JSON pair escaped inside another string (`{\"password\": \"...\"}`). Short values count: `password=admin`, `MYSQL_ROOT_PASSWORD=pw`, `password=1234`. Also (rc7): a pair inside a nested YAML map (docker-compose `environment:`, a Kubernetes Secret's `stringData:`/`data:`, list-form `- POSTGRES_PASSWORD=...`); a JSON object pair anywhere in a request -- tool-call arguments as an object, an Anthropic `tool_use` input or `tool_result`, a tool schema's `default`/`example`/`examples`/`const` under a credential-named property; Go `:=`; prefixed string literals (`b'...'`, `r"..."`, `f"..."` without a substitution, `@"..."`) and a method called on a literal (`"...".encode()`); a URL query parameter (`?api_key=...`, `&token=...`); a key starting with `_` (`.npmrc` `_authToken=`); a quoted `curl -H 'X-API-Key: ...'`; Dockerfile `ENV KEY value`; `curl -u user:pass`; a `.netrc` `password` after a `machine` line; Docker `config.json` `"auth"` (a base64 blob); XML `<password>...</password>`; PHP `define('DB_PASSWORD', '...')`; SQL `IDENTIFIED BY '...'` / `WITH PASSWORD '...'` | `max_tokens=4096`, `max_token=4096`, `token_type: bearer`, `password_policy: ...`, `secret_name: ...`, `bypass=1`, prose (`password: my dog` -- with `:` and no quotes the value must be the whole rest of the line), form and schema words (`Password: required`, `secrets: inherit`), a short number for a non-password word (`token=42`), masked (`********`), placeholders (`password=password`, `changeme`, `your_password_here`), templates (`${X}`, `${ X }`, `${{ secrets.X }}`, `{{x}}`, `<your-token>`), references and code (`os.environ[...]`, `cfg.secret`, `useToken()`, `env::var(...)`, `API_KEY`, `password == x`, a member access such as `response.token` or `import.meta.env.X`, `await getToken()`, `new Token()`, a shell substitution `$(...)` or backticks (also inside double quotes), a placeholder behind a provider prefix (`sk-xxxxxxxx`), a concatenation `'Bearer ' + t`), SQL placeholders (`$1`, `:token`, `@token`), `${VAR:0:4}`, `pwd: /var/www`; short flags (`-p`); stand-ins (`REPLACE_ME`, `CHANGEME`, `YOUR_API_KEY_HERE`, `insert-your-key-here`); an f-string with a substitution (`f"Bearer {t}"`); `auth:` set to anything but a base64 blob (`auth: true`, `auth: basic`) |
-| `AUTHHEADER`, `BEARER` | `Authorization: Basic|Bearer|Token ...`, a bare `Bearer <token>` | |
-| `PEM` | private key blocks: RSA, EC, OPENSSH, PKCS#8, encrypted, PGP | |
+| `SECRET` | provider keys: `sk-ant-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`, `sk-None-`, legacy `sk-`, `github_pat_`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `glpat-`, `AIza...`, `hf_...`, `sk_live_`/`sk_test_`/`rk_live_`, `xoxb-`/`xoxp-`/..., `AKIA`/`ASIA` key ids, `sk-or-v1-`, `npm_`, Google `ya29.` access tokens; (rc8) a Slack incoming-webhook URL (`hooks.slack.com/services/...`) | a provider prefix over a run of `x`, `X`, `*` or `0` (`sk-xxxxxxxx...`, `ghp_XXXX...`); a provider's own documentation key (AWS's example key id and secret, which end in `EXAMPLE` / `EXAMPLEKEY`; anything containing `EXAMPLE`) |
+| `KEYVALUE` | an assignment (`=`, `:` or `=>`) to a key that ENDS in a credential word, with a literal value of two characters or more: `password`, `DB_PASSWORD`, `DB_PASS`, `MYSQL_PWD`, `POSTGRES_PASSWORD:`, `passphrase`, `client_secret`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `"api-key": "..."`; camelCase keys (`clientSecret`, `accessToken`, `dbPassword`, `apiToken`, `openaiApiKey`); glued keys (`PGPASSWORD`, `apikey`); PHP/Ruby `'password' => '...'`; a long command-line flag with its value (`--password X`, `--token=X`, `--api-key "X"`); a JSON pair escaped inside another string (`{\"password\": \"...\"}`). Short values count: `password=admin`, `MYSQL_ROOT_PASSWORD=pw`, `password=1234`. Also (rc7): a pair inside a nested YAML map (docker-compose `environment:`, a Kubernetes Secret's `stringData:`/`data:`, list-form `- POSTGRES_PASSWORD=...`); a JSON object pair anywhere in a request -- tool-call arguments as an object, an Anthropic `tool_use` input or `tool_result`, a tool schema's `default`/`example`/`examples`/`const` under a credential-named property; Go `:=`; prefixed string literals (`b'...'`, `r"..."`, `f"..."` without a substitution, `@"..."`) and a method called on a literal (`"...".encode()`); a URL query parameter (`?api_key=...`, `&token=...`); a key starting with `_` (`.npmrc` `_authToken=`); a quoted `curl -H 'X-API-Key: ...'`; Dockerfile `ENV KEY value`; `curl -u user:pass`; a `.netrc` `password` after a `machine` line; Docker `config.json` `"auth"` (a base64 blob); XML `<password>...</password>`; PHP `define('DB_PASSWORD', '...')`; SQL `IDENTIFIED BY '...'` / `WITH PASSWORD '...'`; (rc8) an AWS secret behind its console label (`Secret access key: ...`) | `max_tokens=4096`, `max_token=4096`, `token_type: bearer`, `password_policy: ...`, `secret_name: ...`, `bypass=1`, prose (`password: my dog` -- with `:` and no quotes the value must be the whole rest of the line), form and schema words (`Password: required`, `secrets: inherit`), a short number for a non-password word (`token=42`), masked (`********`), placeholders (`password=password`, `changeme`, `your_password_here`), templates (`${X}`, `${ X }`, `${{ secrets.X }}`, `{{x}}`, `<your-token>`), references and code (`os.environ[...]`, `cfg.secret`, `useToken()`, `env::var(...)`, `API_KEY`, `password == x`, a member access such as `response.token` or `import.meta.env.X`, `await getToken()`, `new Token()`, a shell substitution `$(...)` or backticks (also inside double quotes), a placeholder behind a provider prefix (`sk-xxxxxxxx`), a concatenation `'Bearer ' + t`), SQL placeholders (`$1`, `:token`, `@token`), `${VAR:0:4}`, `pwd: /var/www`; short flags (`-p`); stand-ins (`REPLACE_ME`, `CHANGEME`, `YOUR_API_KEY_HERE`, `insert-your-key-here`); an f-string with a substitution (`f"Bearer {t}"`); `auth:` set to anything but a base64 blob (`auth: true`, `auth: basic`); (rc8) a type annotation after `:` -- a primitive type word or a CamelCase type name (`password: SecretStr`, `private_key: bytes`, `apiKey: ApiKey;`, `access_token: AccessToken`, `token: jwt`) |
+| `AUTHHEADER`, `BEARER` | `Authorization: Basic|Bearer|Token ...`, a bare `Bearer <token>`; (rc8) the header written as code or JSON: `{"Authorization": "Basic ..."}`, `{'Authorization': 'Token ...'}`, `headers["Authorization"] = "..."`, `req.Header.Set("Authorization", "...")`, a JS object, a JSON pair whose key is `authorization` or `proxy-authorization`, and `Proxy-Authorization:` | code that builds the header (`f'Token {t}'`, `'Bearer ' + t`, `"Bearer "+tok`), a template (`Bearer ${TOKEN}`), a placeholder (`Basic <base64>`) |
+| `PEM` | private key blocks: RSA, EC, OPENSSH, PKCS#8, encrypted, PGP; (rc8) a base64-encoded private key block (kubeconfig `client-key-data`, a Kubernetes `tls.key`) | a base64 certificate (`certificate-authority-data`) -- it is public |
 | `DBURL` | a password in the user-info part of a connection URL (postgres, mysql, redis, ...) | a `${DB_PASSWORD}`-style template in that position |
 | `JWT`, `HEXSECRET` | a JSON Web Token; a hex run of 32+ characters with a credential word in the 64 characters before it, on the same line (`api key`, `key`, `token`, `secret`, `password`, `auth`, `bearer`, `signature`, `hmac`, `private key`) | a hex run with no credential word before it: `sha256sum` output, `Digest: ...`, an image id, a git SHA, an MD5, a UUID without dashes, a request id; a digest-labelled value (`sha256:`, `md5`, `checksum=`) |
 | `PRIVIP`, `CGNAT`, `PRIVIP6` | RFC 1918, link-local `169.254/16`, CGNAT `100.64/10`, IPv6 unique-local with a host part -- also inside a tag (`<host>ADDR</host>`), in angle brackets (`<ADDR>`), after a shell redirect (`>ADDR`) or an underscore (`host_ADDR`) | a four-part version pinned with `==`/`>=`/`~=`, bounded by `<` or `>` against a package name (`pkg<ADDR`, where ADDR is a four-part number), or written with a leading `v`; a bare IPv6 prefix with no host part |
@@ -585,7 +613,9 @@ contains `/`; a short command-line flag (`mysql -p...`); a
 credential in a sentence with no assignment ("the password is hunter2"); a YAML block scalar
 (`password: |` with the value on the next line); PowerShell `ConvertTo-SecureString "..."`; a
 Java-style setter (`setPassword("...")`); a Python tuple (`('password', '...')`); a `Cookie:` header;
-a Docker `"auth"` value that is not base64; a credential split across two content parts; and `.netrc`
+a Docker `"auth"` value that is not base64; (rc8) an unquoted password after `:` that is itself a CamelCase
+pair of words (`password: CorrectHorse`), which reads as a type annotation; a credential split across two
+content parts; and `.netrc`
 lines with no `machine` line before them (pinned by `test_rc7_known_misses`). Put such values in
 `BIFROST_PRIVACY_TERMS` if they matter to you. **Known false positives**: an address on a domain
 the filter cannot tell from a real one (`foo@bar.baz`), a four-part version written without an

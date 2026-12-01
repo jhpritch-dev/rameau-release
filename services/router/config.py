@@ -146,6 +146,15 @@ CASCADE_TABLES = {
 # Modes not explicitly listed fall back to WORKSHOP cascades
 DEFAULT_CASCADE_MODE = OperatingMode.WORKSHOP
 
+# v1.1.0-rc8 (review 7, B1): the OFFLINE modes. In an offline mode nothing is sent to a cloud tier on
+# any path -- the cascade tables above list none, and TWO_PASS (whose reviewer is a cloud provider in this
+# image) is not used. A test asserts this set is exactly the modes whose cascades list no cloud tier.
+OFFLINE_MODES = frozenset({OperatingMode.WORKSHOP_OFFLINE})
+
+
+def mode_is_offline(mode) -> bool:
+    return mode in OFFLINE_MODES
+
 
 # ---------------------------------------------------------------------------
 # Classifier thresholds (rule-based, Phase 1)

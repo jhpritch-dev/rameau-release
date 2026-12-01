@@ -175,6 +175,7 @@ async def cmd_review(
     args: list[str],
     settings: Any,
     metrics: MetricsCollector,
+    control_ok: bool = False,
 ) -> str:
     if not args or args[0].lower() == "status":
         # Show current state + real stats
@@ -224,6 +225,12 @@ async def cmd_review(
         return "\n".join(lines)
 
     action = args[0].lower()
+    if action in ("on", "off") and not control_ok:
+        # rc8 (review 7, S3): switching the strategy changes routing for every caller, and `on` sends
+        # prompts to a cloud reviewer -- the same control token POST /strategy needs.
+        return ("## 🔄 Review Mode: unchanged\n\n"
+                "Changing the review mode needs the router's control token: send the "
+                "`X-Bifrost-Control` header (BIFROST_CONTROL_TOKEN). Status is open: `/review status`.")
     if action == "on":
         settings.default_strategy = RoutingStrategy.TWO_PASS
         return (
@@ -477,6 +484,7 @@ async def handle_command(
     settings: Any,
     metrics: MetricsCollector,
     http_client: httpx.AsyncClient,
+    control_ok: bool = False,
 ) -> Optional[str]:
     """
     Parse and execute a slash command.
@@ -488,7 +496,7 @@ async def handle_command(
     if command == "status":
         return await cmd_status(settings, metrics, http_client)
     elif command == "review":
-        return await cmd_review(args, settings, metrics)
+        return await cmd_review(args, settings, metrics, control_ok=control_ok)
     elif command == "bifrost":
         return await cmd_bifrost(args, settings)
     elif command == "mode":

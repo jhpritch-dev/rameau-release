@@ -45,8 +45,10 @@ from config import (
     RoutingStrategy,
     Tier,
     TIER_BACKENDS,
+    mode_is_offline,
     settings,
 )
+import control  # rc8 (review 7, S3): POST /mode, POST /strategy and /review on|off need the control token
 from backends.ollama import ollama_chat_completion, ollama_completion
 from backends.anthropic import anthropic_chat_completion
 from backends.openai_compat import openai_compat_chat_completion
@@ -372,6 +374,7 @@ async def chat_completions(request: Request):
             settings,
             metrics,
             app.state.http_client,
+            control_ok=control.control_denial(request.headers) is None,
         )
         if cmd_result is not None:
             log.info(f"COMMAND: {user_prompt.split()[0]}")
@@ -499,6 +502,9 @@ async def chat_completions(request: Request):
         and band_order.index(band) >= band_order.index(min_band_for_two_pass)
         # TWO_PASS sends the prompt to a cloud reviewer; a held request stays INTERACTIVE.
         and not egress_hold
+        # rc8 (review 7, B1): nor in an offline mode -- this image has no local reviewer, and an offline
+        # mode sends nothing to a cloud tier on any path. two_pass_stream re-checks before its review.
+        and not mode_is_offline(settings.current_mode)
     )
 
     if use_two_pass:
@@ -781,7 +787,10 @@ async def status():
 
 @app.post("/strategy")
 async def set_strategy(request: Request):
-    """Switch routing strategy: INTERACTIVE, TWO_PASS, or AUTOPILOT."""
+    """Switch routing strategy: INTERACTIVE, TWO_PASS, or AUTOPILOT. Needs X-Bifrost-Control (rc8)."""
+    _denied = control.control_denial(request.headers)
+    if _denied is not None:
+        return JSONResponse(status_code=_denied[0], content={"error": _denied[1]})
     body = await request.json()
     strategy_str = body.get("strategy", "").upper()
 
@@ -882,7 +891,12 @@ async def set_mode(request: Request):
     Manually override operating mode.
     In production, the Arbiter sets this via Broadcaster state.
     For Phase 1 testing, manual override is useful.
+    Needs X-Bifrost-Control (rc8, review 7, S3). The mode lives in memory only: a restart returns to
+    the configured default.
     """
+    _denied = control.control_denial(request.headers)
+    if _denied is not None:
+        return JSONResponse(status_code=_denied[0], content={"error": _denied[1]})
     body = await request.json()
     mode_str = body.get("mode", "").upper()
     try:

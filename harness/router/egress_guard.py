@@ -260,6 +260,14 @@ def _mask_value(value, san, depth=0, pair=None, cred_key=None):
     if depth > MAX_WALK_DEPTH:
         raise _too_deep()
     if isinstance(value, str):
+        # rc8 (review 7, B2): a string holding a JSON object or array (a tool call's `arguments`) is masked
+        # through its DECODED structure -- pairs and lines as written, not through escapes -- and re-encoded
+        # when anything changed; the text mask then runs over the result (a no-op on placeholders).
+        dec = egress_shapes.json_container(value)
+        if dec is not None:
+            mdec = _mask_value(dec, san, depth + 1, pair)
+            if mdec is not dec:
+                value = json.dumps(mdec, ensure_ascii=False)
         return san(value)
     if isinstance(value, dict):
         out, changed = {}, False
@@ -442,6 +450,9 @@ def _collect_strings(value, out: list[str], depth: int = 0, cred_key=None) -> No
         return
     if isinstance(value, str):
         out.append(value)
+        dec = egress_shapes.json_container(value)     # rc8 (review 7, B2): read a JSON string's contents too
+        if dec is not None:
+            _collect_strings(dec, out, depth + 1)
     elif isinstance(value, dict):
         for k, v in value.items():
             if isinstance(k, str):

@@ -1705,6 +1705,18 @@ async def run_tool_loop(
                                                "text off the machine. Answer without searching.",
                                       "kind": "egress_hold"})})
                     continue
+                import offline_guard as _og
+                _offline_web = _og.refusal()
+                if _offline_web:
+                    log.info(f"TOOL_LOOP_OFFLINE: request_id={request_id} iter={iteration} "
+                             f"tool={name} refused (rc8: offline mode / air-gapped)")
+                    _plan.append({"tc_id": tc_id, "kind": "msg",
+                                  "content": json.dumps({
+                                      "error": "web_search refused: the router is in an offline mode "
+                                               "(or air-gapped) and makes no outbound request. "
+                                               "Answer without searching.",
+                                      "kind": "offline"})})
+                    continue
                 if _halted_web:
                     log.warning(f"TOOL_LOOP_HALTED: request_id={request_id} "
                                 f"iter={iteration} tool={name}")

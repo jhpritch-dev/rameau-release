@@ -155,6 +155,20 @@ def confidence_gate(
 # Two-pass streaming generator
 # ---------------------------------------------------------------------------
 
+def _review_refusal(messages: list[dict], draft_text: str) -> str | None:
+    """Why the cloud review must not run, or None. rc8 (review 7, B1 + S6)."""
+    from config import mode_is_offline
+    import privacy_filter
+    if mode_is_offline(settings.current_mode):
+        return "offline mode"
+    if privacy_filter.leak_enforce_enabled():
+        probe = list(messages) + ([{"role": "assistant", "content": draft_text}] if draft_text else [])
+        kinds = privacy_filter.credential_kinds(probe)
+        if kinds:
+            return "leak check: " + ",".join(kinds)
+    return None
+
+
 async def two_pass_stream(
     messages: list[dict],
     band: ComplexityBand,
@@ -260,6 +274,19 @@ async def two_pass_stream(
     else:
         gate_reason = "draft_failed" if draft_skipped else "empty_draft"
         log.info(f"GATE: FAIL — {gate_reason}, escalating to {review_provider}")
+
+    # --- rc8 (review 7, B1/S6): the review is a CLOUD send, so it answers the same questions every
+    # cloud dispatch does, at the moment it would happen: not in an offline mode (the mode can change
+    # while the draft streams), and not with a credential in what would be sent (the leak check that
+    # dispatch_to_tier applies -- this call does not go through dispatch_to_tier). Refused -> the draft
+    # stands, unreviewed; nothing leaves the machine.
+    _refusal = _review_refusal(messages, draft_text if not draft_skipped else "")
+    if _refusal is not None:
+        log.info(f"REVIEW: refused ({_refusal}); draft delivered unreviewed")
+        yield make_sse_chunk(f"\n\n🔒 *Cloud review not used ({_refusal}). Draft above is unreviewed.*\n")
+        yield make_sse_chunk("", finish_reason=draft_fr or "stop")
+        yield "data: [DONE]\n\n"
+        return
 
     # --- Separator ---
     yield make_sse_chunk(PASS_SEPARATOR)

@@ -58,7 +58,9 @@ value in the real format, never a live key -- the surrounding text it appeared i
 command), and whether the README's table claims that format. A format the table claims that gets
 through is treated as a bug; an unclaimed one is added to the table or to its "Known misses" list.
 For data that must never leave your machine, rely on `X-Bifrost-Egress: local` or an offline mode,
-not on detection.
+not on detection -- and for an offline mode that survives a restart, set `BIFROST_AIR_GAPPED=true` in the
+environment (`POST /mode` is memory-only). Set `BIFROST_CONTROL_TOKEN`: without it `POST /mode`,
+`POST /strategy` and `/review on|off` are closed (503).
 
 ## What this project does not do
 

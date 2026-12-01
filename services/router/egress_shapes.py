@@ -23,6 +23,14 @@ import re
 # A token is bounded by characters that cannot be part of it, not by \b: a key can start right after
 # `=`, `:`, a quote or an underscore-free space, and several formats contain `-` or `_`.
 _TOKEN_START = r"(?<![A-Za-z0-9])"
+# rc8 (review 7, B2): text pasted INSIDE another string -- an OpenAI tool call's `arguments`, a JSON value, a
+# log line -- carries its line breaks as the two characters `\n` (and `\t`, `\r`). A key right after one
+# (`...\nSECRET_KEY = '...'`) used to be read as `nSECRET_KEY`, which is not a credential word. These two
+# fragments make a literal escape a boundary: a key may start right after `\n` / `\t` / `\r`, an unquoted
+# value stops at one, and a line-anchored shape (Dockerfile ENV) may start after one. The walkers also
+# JSON-decode a string that holds a JSON object or array (privacy_filter._strings, egress_guard).
+_ESC_BEFORE = r"(?<=\\[nrt])"
+_ESC_AHEAD = r"\\[nrt]"
 _TOKEN_END = r"(?![A-Za-z0-9_\-])"
 SECRET = re.compile(
     _TOKEN_START + r"(?:"
@@ -43,14 +51,38 @@ SECRET = re.compile(
     r")" + _TOKEN_END)
 
 # `Authorization: Basic|Bearer|Token <credential>` -- a pasted request header.
-AUTHHEADER = re.compile(r"(?i)\bauthorization\s*[:=]\s*[\"']?(?:basic|bearer|token)\s+"
+# rc8 (review 7, B3): also the header written as CODE or JSON -- the key in quotes, a subscript, a call:
+#   {"Authorization": "Basic ..."}  {'Authorization': 'Token ...'}  headers["Authorization"] = "Token ..."
+#   req.Header.Set("Authorization", "Basic ...")  { 'Authorization': 'Basic ...' }  (and Proxy-Authorization)
+AUTHHEADER = re.compile(r"(?i)(?:" + _ESC_BEFORE + r"|(?<![A-Za-z0-9_]))(?:proxy-)?authorization"
+                        r"\\?[\"']?\]?[ \t]*(?:=>|[:=,])[ \t]*\\?[\"']?(?:basic|bearer|token)[ \t]+"
                         r"(?P<cred>(?!__BIFROST_)[A-Za-z0-9._~+/=\-]{8,})")
+_AUTH_VALUE = re.compile(r"(?i)^(?:basic|bearer|token)[ \t]+(?P<cred>[A-Za-z0-9._~+/=\-]{8,})$")
 # A bare `Bearer <token>` (no header name), as the router has always masked it.
 BEARER = re.compile(r"(?i)\bbearer\s+(?!__BIFROST_)[A-Za-z0-9._\-]{16,}")
 # A private key block -- PEM (RSA, EC, OPENSSH, PKCS#8, ENCRYPTED) or PGP. The mask takes the whole
 # block, to its END line when it has one.
 PEM = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
                  r"(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)?")
+# rc8 (review 7, S4): a Slack incoming-webhook URL -- the path IS the credential.
+SLACKHOOK = re.compile(r"https?://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/\-]{20,}")
+# rc8 (review 7, S4): a base64-encoded PEM private key (kubeconfig client-key-data, a k8s Secret's tls.key,
+# an env var holding a key). "-----BEGIN" in base64 starts LS0tLS1CRUdJTi; the predicate decodes the head
+# and accepts only a PRIVATE KEY (a certificate is public).
+B64PEM = re.compile(r"(?<![A-Za-z0-9+/=])LS0tLS1CRUdJTi[A-Za-z0-9+/]{20,}={0,2}(?![A-Za-z0-9+/=])")
+
+
+def b64pem_is_credential(m: re.Match) -> bool:
+    import base64
+    head = m.group(0)[:200]
+    head = head[: len(head) - len(head) % 4]
+    try:
+        dec = base64.b64decode(head, validate=False)
+    except Exception:  # noqa: BLE001
+        return False
+    return b"PRIVATE KEY" in dec
+
+
 # A connection URL whose user-info carries a password (postgres, mysql, redis, ...).
 DBURL = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{1,20}://[^\s:/@\"'<>]*:(?P<pw>[^\s@/\"'<>]+)@[^\s/\"'<>]+")
 # JSON Web Token by shape: three base64url segments, the first opening "eyJ".
@@ -73,11 +105,11 @@ JWT = re.compile(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z
 # with underscores (`_authToken`, .npmrc); a `scheme://` is never a separator (a URL is not a key: value);
 # a string literal may carry a prefix (b'', r"", f"", u"", @"").
 KEYVALUE = re.compile(
-    r"(?<![A-Za-z0-9_.\-])(?<!\$\{)(?P<key>_*[A-Za-z0-9][A-Za-z0-9_.\-]*)"
+    r"(?:" + _ESC_BEFORE + r"|(?<![A-Za-z0-9_.\-\\]))(?<!\$\{)(?P<key>_*[A-Za-z0-9][A-Za-z0-9_.\-]*)"
     r"\\?[\"']?[ \t]*(?P<sep>=>|:=|[:=])(?!//)[ \t]*"
     r"(?P<val>(?:[bBrRuUfF]{1,2}|@)(?:\"[^\"\r\n]*\"|'[^'\r\n]*')"
     r"|\\\"[^\"\r\n]*?\\\"|\"[^\"\r\n]*\"|'[^'\r\n]*'|\$\{\{[^}\r\n]*\}\}|\$\{[^}\r\n]*\}|\{\{[^}\r\n]*\}\}"
-    r"|\{[^{}\s]*\}|[^\s\"',;)\]}]+)")
+    r"|\{[^{}\s]*\}|(?:[^\s\"',;)\]}\\]|\\(?![nrt\"']))+)")
 # A command-line flag: `mysql --password X`, `--token=X`, `--api-key "X"`. Never a short flag (-p is too
 # ambiguous to read as a credential).
 CLIFLAG = re.compile(
@@ -167,7 +199,17 @@ _KV_EXPR_AFTER = re.compile(r"^\s*(?:\(|\[|\.[A-Za-z_$]|\+|\?\.|\?\?)")
 _KV_IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]*$")
 # After a `key: value` with an unquoted value, what may follow on the same line for the value to be the
 # WHOLE value (YAML, a header, a JSON-ish object) rather than the first word of prose ("password: my dog").
-_KV_LINE_END = re.compile(r"^[ \t]*(?:$|[,;}\])\"'`]|#|//)")   # rc7: or a closing quote (curl -H 'K: v')
+_KV_LINE_END = re.compile(r"^[ \t]*(?:$|[,;}\])\"'`]|#|//|\\[nrt])")   # rc7: a closing quote; rc8: an escape
+_REST_CUT = re.compile(r"\n|\\[nr]")
+# rc8 (review 7, S5): a TYPE ANNOTATION is not a value -- `password: SecretStr`, `apiKey: ApiKey;`,
+# `access_token: AccessToken`, `private_key: bytes`, `token: jwt`. Read only after `:` with no quotes: a
+# CamelCase name of two or more words without digits, or a primitive type word. Known miss, documented: an
+# unquoted password that IS a CamelCase pair of words after a colon (`password: CorrectHorse`).
+_KV_TYPE_CAMEL = re.compile(r"^[A-Z][a-z]+(?:[A-Z][a-z]+)+$")
+_KV_TYPE_WORDS = frozenset({"str", "string", "bytes", "bytearray", "jwt", "uuid", "int", "integer", "float",
+                            "bool", "boolean", "number", "any", "unknown", "object", "buffer", "uint8array",
+                            "char", "varchar", "text", "binary", "blob", "secretstr", "secretbytes", "hashed",
+                            "optional", "mapped", "none", "void", "never", "date", "datetime", "url", "uri"})
 
 
 # rc7 (review 6): a method called on a string LITERAL keeps it a literal: "s3cr3t".encode(), 'pw'.strip().
@@ -225,10 +267,12 @@ def keyvalue_is_credential(m: re.Match) -> bool:
         raw = raw[prefix.end():]      # b'...', r"...", @"..." -- still a literal (rc7, review 6)
     quoted = raw[:1] if (raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2) else ""
     val = (raw[1:-1] if quoted else raw).strip()
-    rest = m.string[m.end():].split("\n", 1)[0]
+    rest = _REST_CUT.split(m.string[m.end():], 1)[0]
     if not quoted and m.group("sep") == ":":
         if not _KV_LINE_END.match(rest):
             return False
+        if _KV_TYPE_CAMEL.match(val) or val.lower() in _KV_TYPE_WORDS:
+            return False      # a type annotation (rc8, review 7, S5)
     if _KV_EXPR_AFTER.match(rest) and not (quoted and _KV_LITERAL_METHOD.match(rest)):
         return False          # 'Bearer ' + t, getToken (), x[0], a.b -- an expression, not a literal (rc6)
     return _literal_is_credential(key, val, quoted)
@@ -263,6 +307,16 @@ def _unquote(raw: str) -> tuple[str, str]:
     return (raw[1:-1] if quoted else raw).strip(), quoted
 
 
+# rc8 (review 7, S4): an AWS secret access key behind a LABEL with spaces, as the console and the IAM
+# download show it: `Secret access key: <40 chars>`.
+AWSLABEL = re.compile(r"(?i)(?<![A-Za-z0-9])secret[ _\-]?access[ _\-]?key[\"']?[ \t]*(?:=>|:=|[:=])[ \t]*[\"']?"
+                      r"(?P<val>[A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])")
+
+
+def awslabel_is_credential(m: re.Match) -> bool:
+    return _literal_is_credential("secret_access_key", m.group("val"), '"')
+
+
 # A URL query parameter: ...?api_key=VALUE&..., &token=VALUE (with or without a scheme in front).
 QUERYKEY = re.compile(r"[?&](?P<key>_*[A-Za-z][A-Za-z0-9_.\-]*)=(?P<val>[^&#\s\"'<>]+)")
 
@@ -272,7 +326,8 @@ def querykey_is_credential(m: re.Match) -> bool:
 
 
 # A Dockerfile `ENV KEY value` (the space form; `ENV KEY=value` is a KEYVALUE).
-DOCKERENV = re.compile(r"(?im)^[ \t]*ENV[ \t]+(?P<key>[A-Za-z_][A-Za-z0-9_]*)[ \t]+(?P<val>[^\s=][^\r\n]*?)[ \t]*$")
+DOCKERENV = re.compile(r"(?im)(?:^|" + _ESC_BEFORE + r")[ \t]*ENV[ \t]+(?P<key>[A-Za-z_][A-Za-z0-9_]*)[ \t]+"
+                       r"(?P<val>[^\s=\\](?:[^\r\n\\]|\\(?![nrt]))*?)[ \t]*(?=$|" + _ESC_AHEAD + r")")
 
 
 def dockerenv_is_credential(m: re.Match) -> bool:
@@ -310,11 +365,15 @@ def xmlcred_is_credential(m: re.Match) -> bool:
 
 
 # PHP define('DB_PASSWORD', '...')
-PHPDEFINE = re.compile(r"(?i)\bdefine\s*\(\s*[\"'](?P<key>[A-Za-z0-9_]+)[\"']\s*,\s*(?P<val>'[^'\r\n]*'|\"[^\"\r\n]*\")")
+PHPDEFINE = re.compile(r"(?i)(?:" + _ESC_BEFORE + r"|(?<![A-Za-z0-9_]))define\s*\(\s*\\?[\"'](?P<key>[A-Za-z0-9_]+)"
+                       r"\\?[\"']\s*,\s*(?P<val>'[^'\r\n]*'|\\\"[^\"\r\n]*?\\\"|\"[^\"\r\n]*\")")
 
 
 def phpdefine_is_credential(m: re.Match) -> bool:
-    val, quoted = _unquote(m.group("val"))
+    raw = m.group("val")
+    if raw.startswith('\\"') and raw.endswith('\\"') and len(raw) >= 4:
+        raw = raw[1:-2] + '"'     # JSON-escaped quotes (rc8)
+    val, quoted = _unquote(raw)
     return _key_is_credential(m.group("key")) and _literal_is_credential(m.group("key"), val, quoted)
 
 
@@ -385,6 +444,10 @@ def pair_is_credential(key, value) -> bool:
     value (a JSON string is a literal, so the code rules that apply to unquoted text do not apply)."""
     if not isinstance(key, str) or not isinstance(value, str):
         return False
+    if key.strip().lower() in ("authorization", "proxy-authorization"):
+        a = _AUTH_VALUE.match(value.strip())       # rc8 (review 7, B3): {"Authorization": "Basic ..."}
+        return bool(a) and not a.group("cred").startswith("__BIFROST_") and not (
+            set(a.group("cred").lower()) <= set("x*0._-"))
     k = key.lstrip("_")
     return bool(k) and _key_is_credential(k) and _literal_is_credential(k, value.strip(), '"')
 
@@ -394,9 +457,28 @@ def pair_text(key, value) -> str | None:
     not a credential. The line names the key only: `KEY="..."` with quotes and line breaks removed."""
     if not pair_is_credential(key, value):
         return None
+    if key.strip().lower() in ("authorization", "proxy-authorization"):
+        return "Authorization: " + re.sub(r"[\"\r\n\\]", " ", value.strip())   # AUTHHEADER reads it (rc8)
     skey = re.sub(r"[^A-Za-z0-9_.\-]", "_", key).lstrip("_.-") or "password"
     sval = re.sub(r"[\"\r\n\\]", " ", value.strip())
     return '%s="%s"' % (skey, sval)
+
+
+def json_container(s):
+    """rc8 (review 7, B2): the decoded value when the string `s` holds a JSON object or array (an OpenAI tool
+    call's `arguments` is always one), else None. The walkers read the decoded structure too, so a pair or a
+    line inside it is seen the way it was written, not through its escapes."""
+    if not isinstance(s, str):
+        return None
+    st = s.strip()
+    if len(st) < 2 or st[0] not in "{[" or st[-1] not in "}]":
+        return None
+    import json
+    try:
+        v = json.loads(st)
+    except Exception:  # noqa: BLE001
+        return None
+    return v if isinstance(v, (dict, list)) else None
 
 
 def credential_key(key) -> bool:
@@ -408,12 +490,15 @@ def credential_key(key) -> bool:
 # against the original text, and a later shape never claims text an earlier one already claimed).
 CREDENTIAL_SHAPES: list[tuple[str, re.Pattern, str | None, object]] = [
     ("PEM", PEM, None, None),
+    ("PEM", B64PEM, None, b64pem_is_credential),          # rc8: base64 PEM private key
     ("SECRET", SECRET, None, secret_is_credential),
+    ("SECRET", SLACKHOOK, None, None),                    # rc8: Slack webhook URL
     ("AUTHHEADER", AUTHHEADER, "cred", None),
     ("BEARER", BEARER, None, None),
     ("DBURL", DBURL, "pw", _dburl_is_credential),
     ("JWT", JWT, None, None),
     ("KEYVALUE", PASSPHRASE, "val", passphrase_is_credential),
+    ("KEYVALUE", AWSLABEL, "val", awslabel_is_credential),  # rc8: `Secret access key: ...`
     ("KEYVALUE", QUERYKEY, "val", querykey_is_credential),
     ("KEYVALUE", KEYVALUE, "val", keyvalue_is_credential),
     ("KEYVALUE", CLIFLAG, "val", cliflag_is_credential),

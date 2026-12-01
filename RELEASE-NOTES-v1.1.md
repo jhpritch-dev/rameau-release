@@ -50,8 +50,14 @@ Published source (`harness/router/`) only:
 1. **The guarantee is the `X-Bifrost-Egress: local` directive and the offline modes**
    (`WORKSHOP_OFFLINE` in both trees, `JARVIS_OFFLINE` and `BIFROST_AIR_GAPPED=true` in the published
    source): a request held by the directive, or any request in an offline mode, has no cloud tier on the
-   tested paths, whatever it contains. A test asserts no offline-mode cascade lists a cloud tier, in both
-   trees.
+   tested paths, whatever it contains; `/ap` and `/autopilot` in chat carry the request's hold (rc8). An
+   offline mode or air-gap also means **no outbound web request on any path** (rc8): no web search
+   enrichment, `content_fetch`, `/search`, `/fetch` or tool-loop `web_search`, and the image's TWO_PASS
+   never runs its cloud review. `POST /mode` is memory-only; **`BIFROST_AIR_GAPPED=true` in the
+   environment is the durable switch** and the recommended one. An offline mode set with `POST /mode` is
+   never lifted by the Arbiter follower in the published source (rc8). `POST /mode`, `POST /strategy` and
+   `/review on|off` need `X-Bifrost-Control` = `BIFROST_CONTROL_TOKEN` in both trees (503 when unset, 401
+   when wrong; the image from rc8).
 2. **The privacy filter is best-effort pattern matching**, with a published table of what it catches and a
    list of known misses. It cannot promise to recognise every credential format.
 3. **The leak check is a second detection layer, not a guarantee.**
@@ -79,6 +85,15 @@ scanner cannot read is held as `SCAN_ERROR`. `X-Bifrost-Egress: local` forces th
 other than exactly `cloud` counts as `local` -- including an empty value or an empty item (`cloud,`)
 -- and every field of a repeated header is read.
 
+**Text inside another string (rc8).** A string holding a JSON object or array (a tool call's
+`arguments`) is decoded and scanned, and masked through its decoded structure; a literal `\n`, `\t` or
+`\r` is a line break for credential assignments, Dockerfile `ENV`, PHP `define` and `Authorization`. Also
+rc8: `Authorization` written as a JSON key, a dict, a subscript or a `Header.Set` call; a base64 private
+key (kubeconfig `client-key-data`); a Slack webhook URL; an AWS secret behind its console label; and type
+annotations (`password: SecretStr`, `apiKey: ApiKey;`) no longer hold. The image's TWO_PASS review answers
+the same leak check as every other cloud dispatch, at review time. `/autopilot/submit` decides the hold on
+the body's `prompt` and `system` as well as its messages.
+
 **The leak check.** Separately from the filter, the router refuses to send a cloud tier a payload that
 still carries a credential the patterns recognise: it is decided before routing (held, `hold: leak`) and checked again at
 the dispatch point. On by default; `BIFROST_EGRESS_LEAK_ENFORCE=0` turns refusal into a log line,
@@ -97,7 +112,7 @@ AUTOPILOT legs including the leg tool loop, knowledge-base enrichment (the reque
 after KB text is added), web search (never run for a held request — neither the enrichment search
 nor the tool loop's `web_search` tool), the leak check on chat, `/v1/messages`, the TWO_PASS review
 and AUTOPILOT legs, and repeated `X-Bifrost-Egress` fields. Streaming, `/v1/completions`,
-slash commands and anything else not listed are **best effort**: they share the routing code, but
+slash commands other than `/ap` and `/autopilot` (tested from rc8) and anything else not listed are **best effort**: they share the routing code, but
 no test covers them.
 
 **Masking, published source.** Every request the published source does send to a cloud tier has
@@ -173,7 +188,7 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models never receive `think: false`.
 - **Filter false positives:** an address on a domain it cannot tell from a real one
   (`foo@bar.baz`), a four-part version without an operator or `v`, container or cluster addresses,
   and a pagination cursor named like a token (`nextPageToken`).
-- **Best effort, untested:** the hold on streaming responses, `/v1/completions`, slash commands and
+- **Best effort, untested:** the hold on streaming responses, `/v1/completions`, slash commands other than `/ap` / `/autopilot` and
   any path not listed under "Where the hold is tested".
 
 ## Verification

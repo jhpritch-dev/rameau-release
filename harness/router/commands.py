@@ -466,7 +466,7 @@ def cmd_help() -> str:
 # Command: /ap  (alias: /autopilot)
 # ---------------------------------------------------------------------------
 
-def cmd_autopilot(args: list[str]) -> str:
+def cmd_autopilot(args: list[str], egress_hold: str | None = None) -> str:
     """
     Submit a task to the AUTOPILOT pipeline directly from Continue.dev.
 
@@ -496,7 +496,9 @@ def cmd_autopilot(args: list[str]) -> str:
     graph_id = str(_uuid.uuid4())[:8]
 
     try:
-        result = run_autopilot(prompt=task, graph_id=graph_id)
+        # rc8 (review 7, S1): the chat request's hold travels with the task -- a `local` or private /ap
+        # runs with every cloud leg refused, like /autopilot/submit.
+        result = run_autopilot(prompt=task, graph_id=graph_id, egress_hold=egress_hold)
     except Exception as e:
         return f"## AUTOPILOT Error\n\n```\n{str(e)[:400]}\n```"
 
@@ -548,7 +550,7 @@ def cmd_autopilot(args: list[str]) -> str:
 # Command: /ap  (alias: /autopilot)
 # ---------------------------------------------------------------------------
 
-def cmd_autopilot(args: list[str]) -> str:
+def cmd_autopilot(args: list[str], egress_hold: str | None = None) -> str:
     """
     Submit a task to the AUTOPILOT pipeline directly from Continue.dev.
 
@@ -578,7 +580,9 @@ def cmd_autopilot(args: list[str]) -> str:
     graph_id = str(_uuid.uuid4())[:8]
 
     try:
-        result = run_autopilot(prompt=task, graph_id=graph_id)
+        # rc8 (review 7, S1): the chat request's hold travels with the task -- a `local` or private /ap
+        # runs with every cloud leg refused, like /autopilot/submit.
+        result = run_autopilot(prompt=task, graph_id=graph_id, egress_hold=egress_hold)
     except Exception as e:
         return f"## AUTOPILOT Error\n\n```\n{str(e)[:400]}\n```"
 
@@ -634,6 +638,7 @@ async def handle_command(
     settings: Any,
     metrics: MetricsCollector,
     http_client: httpx.AsyncClient,
+    egress_hold: str | None = None,
 ) -> Optional[str]:
     """
     Parse and execute a slash command.
@@ -657,7 +662,7 @@ async def handle_command(
     elif command == "help":
         return cmd_help()
     elif command in ("autopilot", "ap"):
-        return cmd_autopilot(args)
+        return cmd_autopilot(args, egress_hold=egress_hold)
     elif command == "forge":
         return "Forge not connected â€” available after Phase 2 setup."
     else:
