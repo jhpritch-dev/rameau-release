@@ -82,7 +82,8 @@ def _in_image_layout(snippet, env_extra=None):
     env.update(env_extra or {})
     prelude = (
         "import sys, json\n"
-        "sys.path.insert(0, %r)\n" % str(SHIPPED)
+        "_ng = {}; exec(compile(open(%r, encoding='utf-8').read(), 'netguard', 'exec'), _ng); _ng['install']()\n"
+        "sys.path.insert(0, %r)\n" % (str(ROOT / "shared" / "netguard.py"), str(SHIPPED))
     )
     proc = subprocess.run(
         [sys.executable, "-I", "-c", prelude + snippet],

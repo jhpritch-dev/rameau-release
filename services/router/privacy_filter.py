@@ -58,9 +58,39 @@ _EXTRA_PATTERNS: list[tuple[str, re.Pattern]] = [
     # PEM private key block.
     ("PEM", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     # credential-shaped assignment: password=..., api_key: ..., token = "..."
+    # v1.1-rc2 (review SF1): an UNQUOTED value that is plainly code, not a credential, does not hold --
+    # a null/boolean literal (api_key=None), a call, attribute or subscript (token = useToken(),
+    # password=os.environ["PW"], key=self.key), or an env/template reference ($TOKEN, ${TOKEN},
+    # %TOKEN%, <your-token>). A QUOTED value is always a literal and still holds, as does any bare
+    # value that is not one of those shapes (password=hunter2hunter2).
     ("KEYVALUE", re.compile(r"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|auth[_-]?token|token)"
-                            r"\s*[:=]\s*[\"']?(?!__BIFROST_)[^\s\"']{6,}")),
+                            r"\s*[:=]\s*(?:[\"'](?!__BIFROST_)(?!\$\{)(?!<[^\s>]*>)[^\s\"']{6,}"
+                            r"|(?!__BIFROST_)(?!(?:none|null|nil|true|false|undefined)\b)(?![$%<{])"
+                            r"(?![A-Za-z_]\w*\s*(?:\(|\[|\.[A-Za-z_]))[^\s\"']{6,})")),
 ]
+
+# v1.1-rc2 (review SF1): the HOLD decision uses tighter versions of three shared patterns. The
+# masking gate (egress_guard.sanitize_outbound) keeps its own, broader set -- masking a version
+# string or a digest is harmless there, but HOLDING a request on one sends an ordinary code prompt
+# to a 503 in a mode whose band is cloud-only. Keyed by kind; replaces the base pattern of that kind.
+_HOLD_OVERRIDES: dict[str, re.Pattern] = {
+    # an scp-style git remote (git@github.com:org/repo.git) is not an e-mail address
+    "EMAIL": re.compile(r"\b(?!git@[A-Za-z0-9.\-]+:)[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"),
+    # not after a version operator or a v (a four-part version pinned with ==, >=, ~= or written
+    # v-prefixed, whose first part happens to be 10), and not the first four parts of a longer
+    # dotted run (a five-part version)
+    "PRIVIP": re.compile(r"(?<![=<>~!]=)(?<![<>vV])\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])"
+                         r"|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}\b(?!\.\d)"),
+    "CGNAT": re.compile(r"(?<![=<>~!]=)(?<![<>vV])\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b(?!\.\d)"),
+    # a LABELLED digest (sha256:..., sha512=..., image@sha256:...) is not a secret. A BARE 64-hex
+    # still holds: nothing distinguishes it from a 64-hex key.
+    "HEXSECRET": re.compile(r"(?<![Ss][Hh][Aa]1[:=])(?<![Ss][Hh][Aa]\d{3}[:=])"
+                            r"\b(?![A-Fa-f0-9]{40}\b)[A-Fa-f0-9]{40,}\b"),
+}
+
+
+def _hold_patterns() -> list[tuple[str, re.Pattern]]:
+    return [(k, _HOLD_OVERRIDES.get(k, rx)) for k, rx in list(_BASE_PATTERNS) + _EXTRA_PATTERNS]
 
 
 def filter_enabled() -> bool:
@@ -79,22 +109,52 @@ def _terms_pattern() -> re.Pattern | None:
     return re.compile(r"(?i)(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])" % "|".join(re.escape(t) for t in terms))
 
 
+class _Unreadable(Exception):
+    """A message shape the scanner does not understand. Raised so private_kinds HOLDS the request
+    (SCAN_ERROR) instead of skipping text it could not read -- review SF4, v1.1-rc2."""
+
+
+def _strings(value, out, depth=0):
+    """Every string inside a JSON-like value: str, list/tuple, dict (keys and values), scalars
+    skipped. Fails closed on anything else, and on nesting deeper than 32."""
+    if depth > 32:
+        raise _Unreadable("nesting too deep")
+    if isinstance(value, str):
+        out.append(value)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(k, str):
+                out.append(k)
+            _strings(v, out, depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            _strings(v, out, depth + 1)
+    elif value is None or isinstance(value, (bool, int, float)):
+        pass
+    else:
+        raise _Unreadable(type(value).__name__)
+
+
 def _texts(messages) -> list[str]:
-    out = []
-    for m in messages or []:
+    """All text a cloud tier would receive from `messages`.
+
+    v1.1-rc2 (review SF4): this used to read only string content, list parts with a "text" key and
+    string tool-call arguments, and SKIPPED everything else silently -- a non-dict message, dict
+    content, dict tool-call arguments (ollama's native shape) and nested tool_result content all
+    came out as "nothing private". Now every string anywhere in a message is scanned, and a message
+    that is not a dict raises _Unreadable, which private_kinds turns into a SCAN_ERROR hold."""
+    out: list[str] = []
+    if messages is None:
+        return out
+    if not isinstance(messages, (list, tuple)):
+        raise _Unreadable("messages is %s" % type(messages).__name__)
+    for m in messages:
         if not isinstance(m, dict):
-            continue
-        c = m.get("content")
-        if isinstance(c, str):
-            out.append(c)
-        elif isinstance(c, list):
-            for part in c:
-                if isinstance(part, dict) and isinstance(part.get("text"), str):
-                    out.append(part["text"])
-        for tc in m.get("tool_calls") or []:
-            fn = tc.get("function") if isinstance(tc, dict) else None
-            if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
-                out.append(fn["arguments"])
+            raise _Unreadable("message is %s" % type(m).__name__)
+        for key, value in m.items():
+            if key == "role":
+                continue
+            _strings(value, out)
     return out
 
 
@@ -102,7 +162,7 @@ def private_kinds(messages) -> list[str]:
     """Sorted list of the private-material kinds present in `messages` (empty = may egress)."""
     try:
         found = set()
-        pats = list(_BASE_PATTERNS) + _EXTRA_PATTERNS
+        pats = _hold_patterns()
         terms = _terms_pattern()
         for text in _texts(messages):
             for kind, rx in pats:

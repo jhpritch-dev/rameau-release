@@ -29,16 +29,18 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 SHIPPED = ROOT / "services" / "router"
+NETGUARD = ROOT / "shared" / "netguard.py"
 
 PRELUDE = r'''
 import sys, json, asyncio, os
+_ng = {}; exec(compile(open(%r, encoding="utf-8").read(), "netguard", "exec"), _ng); _ng["install"]()
 sys.path.insert(0, %r)
 for _v in ("BIFROST_PRIVACY_FILTER", "BIFROST_PRIVACY_EXEMPT_SOURCES", "BIFROST_PRIVACY_TERMS",
            "BIFROST_THINK_OMIT_MODELS", "BIFROST_ROUTING_CACHE_SERVE"):
     os.environ.pop(_v, None)
 PRIVATE = "Read C:/Users/someone/notes.txt and summarize the design"  # rameau-scan: allow user-home-path -- test fixture: the filter/redaction must detect this shape
 CLEAN = "Explain what a binary search does"
-''' % str(SHIPPED)
+''' % (str(NETGUARD), str(SHIPPED))
 
 RIG = r'''
 import main
@@ -134,17 +136,81 @@ print(json.dumps({k: [v[0], v[1], (v[2].get("error") or {}).get("code")] for k, 
     assert out["off"][0] == 200 and out["off"][1] == ["3-fast"]
 
 
+TWO_PASS_STUBS = r'''
+# TWO_PASS's draft calls the ollama helper DIRECTLY (not dispatch_to_tier), so stubbing the
+# dispatcher alone let the control leg load a real model on any machine running ollama. Every
+# ollama tier points at an unresolvable host and every backend helper strategies.py imports is a
+# recorder; netguard (PRELUDE) turns any call that still escapes into an error.
+import strategies
+from config import TIER_BACKENDS
+for _b in TIER_BACKENDS.values():
+    if isinstance(_b, dict) and _b.get("type") == "ollama":
+        _b["base_url"] = "http://ollama.invalid:11434"
+main.settings.ollama_base_url = "http://ollama.invalid:11434"
+st["backend"] = []
+async def _draft(**kw):
+    st["backend"].append(("ollama", kw["tier"].value))
+    async def _gen():
+        yield 'data: {"choices": [{"delta": {"content": "ok"}, "index": 0}]}\n\n'
+        yield 'data: {"choices": [{"delta": {}, "index": 0, "finish_reason": "stop"}]}\n\n'
+    return _gen()
+async def _cloud(*a, **kw):
+    st["backend"].append(("cloud", None))
+    raise RuntimeError("no cloud in tests (recorder)")
+strategies.ollama_chat_completion = _draft
+strategies.openai_compat_chat_completion = _cloud
+strategies.anthropic_chat_completion = _cloud
+'''
+
+
 def test_two_pass_does_not_review_a_held_request_in_the_cloud():
-    out = _run(RIG + r'''
+    out = _run(RIG + TWO_PASS_STUBS + r'''
 main.settings.default_strategy = RoutingStrategy.TWO_PASS
 main.settings.two_pass_min_band = "MODERATE"
 s1, seq1, _ = post(PRIVATE, "MODERATE")
+held_backend = list(st["backend"])
 r = client.post("/v1/chat/completions", headers={"X-Complexity-Hint": "MODERATE"},
                 json={"messages": [{"role": "user", "content": CLEAN}], "stream": False})
-print(json.dumps({"held": [s1, seq1], "control_strategy": r.headers.get("X-Bifrost-Strategy")}))
+print(json.dumps({"held": [s1, seq1], "held_backend": held_backend,
+                  "control_strategy": r.headers.get("X-Bifrost-Strategy"),
+                  "control_backend": st["backend"][len(held_backend):]}))
 ''')
     assert out["held"] == [200, ["1a-hearth"]]                 # INTERACTIVE, first local tier
+    assert out["held_backend"] == []                           # no TWO_PASS draft or review for a held request
     assert out["control_strategy"] == "TWO_PASS"               # the same request, clean, does go TWO_PASS
+    assert out["control_backend"] and out["control_backend"][0][0] == "ollama"   # ...through the STUB
+
+
+def test_netguard_refuses_a_local_ollama_connection():
+    # CONTROL for the guard itself: the same kind of unstubbed call the TWO_PASS test used to make
+    # must now ERROR rather than reach whatever listens on the developer's machine.
+    out = _run(r'''
+import socket, httpx
+res = {}
+for name, fn in {
+    "socket": lambda: socket.create_connection(("127.0.0.1", 11434), timeout=1),
+    "httpx_localhost": lambda: httpx.get("http://localhost:11434/api/tags", timeout=1),
+    "httpx_async_ip": lambda: asyncio.run(httpx.AsyncClient(timeout=1).get("http://127.0.0.1:11438/api/version")),
+}.items():
+    try:
+        fn()
+        res[name] = "CONNECTED"
+    except Exception as e:
+        chain, x = [], e
+        while x is not None and len(chain) < 10:
+            chain.append(x)
+            x = x.__cause__ or x.__context__
+        res[name] = "netguard" if any("netguard" in repr(c) for c in chain) else type(e).__name__
+other = {}
+try:
+    socket.getaddrinfo("localhost", 8080)
+    other["8080"] = "allowed"
+except Exception as e:
+    other["8080"] = type(e).__name__
+print(json.dumps({"res": res, "other": other}))
+''')
+    assert out["res"] == {"socket": "netguard", "httpx_localhost": "netguard", "httpx_async_ip": "netguard"}, out
+    assert out["other"] == {"8080": "allowed"}                 # specificity: only the ollama ports
 
 
 # ---- think control --------------------------------------------------------------------------------
@@ -367,3 +433,55 @@ print(json.dumps({"coder": a["bifrost-coder"], "cloud": a["bifrost-cloud"], "cod
     assert out["coder_model"] in out["coder"]
     assert out["claude_model"] in out["cloud"]
     assert "example-coder:1b" in out["coder_after"]
+
+
+# ---- version: one constant, everywhere (review SF6) ------------------------------------------------
+def test_metrics_root_and_openapi_report_the_same_version():
+    out = _run(r'''
+import main
+from fastapi.testclient import TestClient
+main.settings.ollama_base_url = "http://ollama.invalid:11434"   # lifespan's /api/tags probe goes nowhere
+with TestClient(main.app) as c:
+    m = c.get("/metrics").text
+    root = c.get("/").json()["version"]
+line = [l for l in m.splitlines() if l.startswith("bifrost_router_info{")]
+print(json.dumps({"const": main.ROUTER_VERSION, "app": main.app.version, "root": root, "info": line}))
+''')
+    v = out["const"]
+    assert v == "1.1.0" and out["app"] == v and out["root"] == v
+    assert len(out["info"]) == 1 and ('version="%s"' % v) in out["info"][0], out["info"]
+
+
+def test_two_pass_review_failure_keeps_the_draft_finish_reason():
+    # review NIT: the gate escalates, the cloud review raises, the caller is left with the draft --
+    # which ended at "length". Control: a review that succeeds reports its own finish_reason.
+    out = _run(r'''
+import strategies
+from config import ComplexityBand, Tier
+async def _draft(**kw):
+    async def gen():
+        yield 'data: ' + json.dumps({"choices": [{"index": 0, "delta": {"content": "draft text"}, "finish_reason": None}]}) + "\n\n"
+        yield 'data: ' + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}) + "\n\n"
+    return gen()
+async def _review_fails(**kw):
+    raise RuntimeError("review down (test double)")
+async def _review_ok(**kw):
+    async def gen():
+        yield 'data: ' + json.dumps({"choices": [{"index": 0, "delta": {"content": "reviewed"}, "finish_reason": "stop"}]}) + "\n\n"
+    return gen()
+strategies.ollama_chat_completion = _draft
+strategies.confidence_gate = lambda draft, prompt, band: (True, "test")
+def last_finish(review):
+    strategies.anthropic_chat_completion = review
+    strategies.openai_compat_chat_completion = review
+    async def go():
+        out = None
+        async for line in strategies.two_pass_stream(messages=[{"role": "user", "content": "q"}],
+                                                     band=ComplexityBand.COMPLEX, local_tier=Tier.T1A_CODER,
+                                                     temperature=0, max_tokens=8):
+            out = strategies.sse_finish_reason(line) or out
+        return out
+    return asyncio.run(go())
+print(json.dumps({"failed": last_finish(_review_fails), "ok": last_finish(_review_ok)}))
+''')
+    assert out == {"failed": "length", "ok": "stop"}

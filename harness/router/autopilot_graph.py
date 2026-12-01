@@ -208,7 +208,7 @@ MAX_CLOUD_BUDGET_USD      = 5.0
 PER_SUBTASK_CLOUD_CAP_USD = 0.50   # per-subtask cloud spend cap
 SUBTASK_WALL_CLOCK_TIMEOUT = 720   # seconds -- wall-clock per subtask (Stack B P0.5 2026-06-19: raised 300->720 to clear a 600s tier-2.5 tool-loop leg; leaf legs stay bounded by AUTOPILOT_LEG_INNER_TIMEOUT=200 inner HTTP cap, so this only backstops truly-wedged threads)
 
-_CLOUD_TIER_STRINGS = {"3-claude", "3-gemini", "3-fast"}
+_CLOUD_TIER_STRINGS = {"3-claude", "3-fast"}   # 3-gemini retired in v1.1 (any 3-* is still cloud below)
 
 def _is_cloud_tier(tier_str: str) -> bool:
     """Return True if tier is an explicit or dynamic cloud tier (starts with 3-)."""
@@ -221,7 +221,7 @@ _ALL_TIER_STRINGS = {
     "1b", "1b-think",
     "2", "2_devstral", "2.5", "2.5-solo",
     "npu", "search",
-    "3-claude", "3-gemini", "3-fast",
+    "3-claude", "3-fast",
     "n8n-ops",
 }
 

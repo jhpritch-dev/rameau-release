@@ -740,7 +740,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="BIFROST Complexity Router",
-    version="1.1.0",
+    version="1.1.0",   # the one version literal here: set_info and /health read app.version
     # FastAPI 0.132.0 made Content-Type checking strict: a JSON body with no valid
     # Content-Type header is rejected 422. Verified against 0.141.1 --
     #   strict=True  no-CT -> 422 | strict=False no-CT -> 200.
@@ -1177,10 +1177,17 @@ def _tier_tool_capability(tier: Tier) -> bool | None:
 
 
 def tool_aware_reroute(
-    cascade: list[Tier], band: ComplexityBand, has_tools: bool
+    cascade: list[Tier], band: ComplexityBand, has_tools: bool, allow=None
 ) -> tuple[list[Tier], str | None, bool]:
     """Re-resolve a cascade so a tool-calling request never lands on a
     KNOWN tool_calls=false target.
+
+    `allow` (Tier -> bool), when given, is applied to the band's tiers BEFORE the rebuild. The
+    rebuild draws from the band's full cascade, so without it a reroute re-adds every tier the
+    caller had already filtered out -- the egress hold, air-gap and the open cloud breaker all
+    drop cloud tiers first, and a tool-bearing held request whose first local tier was
+    tool-incapable was rebuilt straight onto a cloud tier (review finding B2, v1.1). A rebuild
+    may only choose among tiers the earlier gates left eligible.
 
     Returns (new_cascade, reroute_header, no_capable_in_band):
       - has_tools False or empty cascade, or the primary target is already
@@ -1197,6 +1204,8 @@ def tool_aware_reroute(
     if _tier_tool_capability(primary) is not False:
         return cascade, None, False  # capable or unknown -> leave intent intact
     band_cascade = get_cascade(band)
+    if allow is not None:
+        band_cascade = [t for t in band_cascade if allow(t)]
     capable = [t for t in band_cascade if _tier_tool_capability(t) is True]
     if not capable:
         return [], None, True
@@ -1412,11 +1421,11 @@ async def dispatch_to_tier(
             # EXCEPT gpt-oss/harmony, which cannot switch reasoning off:
             # think=False together with format= returns 200 with content ""
             # AND thinking "" (recorded 2026-09-11, five arms). Tier
-            # 2_panel_oss20b (bifrost-panel-gpt-oss-20b-16k) is that model and
+            # 2_panel_oss20b (a gpt-oss-20b model) is that model and
             # KEEPS the omission. C179 (R35): tiers 2.5 and 2.5-solo were gpt-oss
-            # when this was written; they now serve ms4-igor-65k (Mistral Small 4),
+            # when this was written; they now serve a Mistral Small 4 model,
             # so they DO get think=False -- measured inert on Small 4 (think:false
-            # ignored, think:true a 400; QUEUE 2026-11-07 item 10).
+            # ignored, think:true a 400; measured 2026-11-07).
             #
             # Derived from the tier's own model string, not a hand-typed tier
             # list, and FAILS SAFE: an empty lookup leaves _think as None, so
@@ -2203,7 +2212,7 @@ _MODEL_ALIAS_TIER_PINS = {
     # existing Gemini + Groq tiers. T3_GEMINI / T3_FAST exist since pre-v115; this
     # only adds the alias surface. Keys auto-bound via envFrom bifrost-api-keys.
     # Both tiers marked escalation_only=true in fleet_config.json.
-    "bifrost-gemini":           Tier.T3_GEMINI,
+    # "bifrost-gemini" -> 3-gemini removed in v1.1: the tier was retired and has no backend.
     "bifrost-groq":             Tier.T3_FAST,
     # v162 T3-ESCALATION-REDESIGN (2026-06-13): capability-routed cloud tiers.
     # Enum + fleet_config tier + capability_registry + PROVIDER_DEFAULTS all
@@ -2778,7 +2787,10 @@ async def chat_completions(request: Request):
     # instead of paying backends/_retry.py's exponential backoff on every
     # request while cloud is down. An explicit X-Tier-Override is honored
     # (operator intent wins). A cooldown later permits one half-open probe.
-    if not _tier_override and not egress_guard.CLOUD_BREAKER.allow_cloud():
+    # Decided ONCE: allow_cloud() may hand out the half-open probe, so it must not be asked again
+    # below when the tool reroute needs the same answer.
+    _breaker_blocks_cloud = (not _tier_override) and not egress_guard.CLOUD_BREAKER.allow_cloud()
+    if _breaker_blocks_cloud:
         _pre_n = len(cascade)
         cascade = [t for t in cascade if not _cloud_tier(t.value)]   # C170: every cloud tier
         if len(cascade) != _pre_n:
@@ -2792,7 +2804,7 @@ async def chat_completions(request: Request):
     # escalation_only ones the breaker drops: 3-synthesis is not escalation_only, so keying on that
     # flag would leave the FRONTIER affinity tier in place. Two triggers (privacy_filter.egress_decision):
     #   X-Bifrost-Egress: local  -> the caller directs local ("unless otherwise directed"); any source.
-    #   private material found   -> unless the source is exempt (default: converse, ua:mozilla).
+    #   private material found   -> unless the source is exempt (BIFROST_PRIVACY_EXEMPT_SOURCES; default: none).
     # A direct address (_tier_override) is decided above (C171); its hold is carried into telemetry here.
     _egress_hold = _c171_hold
     if _tier_override is None:
@@ -2800,7 +2812,8 @@ async def chat_completions(request: Request):
             messages, _source, request.headers.get("X-Bifrost-Egress"))
         if _egress_hold:
             _pre_n = len(cascade)
-            cascade = [t for t in cascade if not egress_guard.is_cloud_tier_value(t.value)]
+            # _cloud_tier (3-* OR escalation_only), the same definition /v1/messages and C171 use (v1.1-rc2)
+            cascade = [t for t in cascade if not _cloud_tier(t.value)]
             log.info(f"C169 EGRESS_HOLD {_egress_hold}: dropped {_pre_n - len(cascade)} cloud tier(s); "
                      f"band={band.value} source={_source}")
             if not cascade:
@@ -2819,15 +2832,20 @@ async def chat_completions(request: Request):
     _has_tools = bool(tools) or tool_choice is not None
     if _has_tools:
         _orig_primary = cascade[0].value if cascade else None
-        cascade, _tool_reroute, _no_capable = tool_aware_reroute(cascade, band, _has_tools)
+        # B2 (v1.1 review): the reroute rebuilds from the band's FULL cascade, so it must be told which
+        # tiers the gates above removed. Any of them -- egress hold (C169/C171), air-gap, an open cloud
+        # breaker -- means NO cloud tier may come back through the rebuild.
+        _no_cloud = bool(_egress_hold) or _air_gapped() or _breaker_blocks_cloud
+        _allow = (lambda t: not _cloud_tier(t.value)) if _no_cloud else None
+        cascade, _tool_reroute, _no_capable = tool_aware_reroute(cascade, band, _has_tools, allow=_allow)
         if _no_capable:
             log.info(f"TOOL_REROUTE: no tool-capable tier in band={band.value} (orig={_orig_primary}) -> 503")
             _record_declared_failure("REFUSED", "refused_no_tool_tier",
                                      [_orig_primary] if _orig_primary else [], band.value)
-            return JSONResponse(
-                status_code=503,
-                content={"error": "no_tool_capable_tier", "band": band.value},
-            )
+            _body = {"error": "no_tool_capable_tier", "band": band.value}
+            if _egress_hold:
+                _body["hold"] = _egress_hold.split(":")[0]
+            return JSONResponse(status_code=503, content=_body)
         if _tool_reroute:
             request.state.bifrost_tool_reroute = _tool_reroute
             log.info(f"TOOL_REROUTE: {_tool_reroute} band={band.value} (tools present, original target not tool-capable)")

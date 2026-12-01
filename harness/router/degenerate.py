@@ -163,7 +163,7 @@ def wedge_reason(text, usage=None, has_tool_calls=False, empty_is_wedged=False,
         # CORRECTED 2026-10-31, and the correction is the whole point of the
         # stream repair. "The coalescer cannot catch this one ... the failing
         # shape is empty content AND empty thinking" holds on the NON-STREAMING
-        # path only. Measured against qwen3.5-4b-32k on Hearth :11434: content
+        # path only. Measured against qwen3.5-4b-32k on a local ollama: content
         # 0 B with message.thinking 800 B and 2,178 B over two runs,
         # done_reason "stop", 218 and 666 tokens billed -- thinking NON-empty,
         # and it wedged regardless, because _stream_ollama_native_chat read only

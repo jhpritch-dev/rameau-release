@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """STREAM/NON-STREAM PARITY: an all-reasoning reply must not depend on the stream flag.
 
-MEASURED 2026-10-31, through the Router's own modules on Bifrost against one live
-response from qwen3.5-4b-32k on Hearth :11434 -- content 0 B, `message.thinking`
+MEASURED 2026-10-31, through the Router's own modules against one live
+response from qwen3.5-4b-32k on a local ollama -- content 0 B, `message.thinking`
 800 B, done_reason "stop", 218 tokens billed:
 
     shaped as the NON-STREAM builder shapes it  -> promoted=True field=thinking

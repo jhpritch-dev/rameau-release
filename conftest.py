@@ -44,6 +44,13 @@ for _path in (ROOT, os.path.join(ROOT, "harness", "router")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+# No test may reach a LOCAL ollama: an unstubbed backend call on a developer machine that runs
+# ollama loads a real model and still passes (see shared/netguard.py for the measured case).
+# Tests that run code in a subprocess install the same guard there themselves.
+from shared.netguard import install as _install_netguard  # noqa: E402
+
+_install_netguard()
+
 
 # ---------------------------------------------------------------------------
 # fastmcp is NOT pinned in requirements.txt, deliberately: it cannot co-install with the core

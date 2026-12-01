@@ -22,6 +22,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
 
+# The ONE place the router's version is written. FastAPI's OpenAPI version, GET / and the
+# Prometheus bifrost_router_info label all read it (v1.1-rc2, review SF6: /metrics still said 1.0.0).
+ROUTER_VERSION = "1.1.0"
+
 # Ensure project root is on sys.path (uvicorn subprocess may not inherit it)
 _project_root = str(Path(__file__).parent)
 if _project_root not in sys.path:
@@ -123,6 +127,7 @@ async def lifespan(app: FastAPI):
     metrics.set_info(
         mode=settings.current_mode.value,
         profile=settings.bifrost_profile.value,
+        version=ROUTER_VERSION,
     )
     log.info(f"  Prometheus: /metrics endpoint active")
 
@@ -152,7 +157,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="BIFROST Complexity Router",
-    version="1.1.0",
+    version=ROUTER_VERSION,
     description="Distributed AI inference routing — local-first, privacy-first",
     lifespan=lifespan,
 )
@@ -886,7 +891,7 @@ async def health():
 async def root():
     return {
         "service": "BIFROST Complexity Router",
-        "version": "1.1.0",
+        "version": ROUTER_VERSION,
         "mode": settings.current_mode.value,
         "docs": "/docs",
     }

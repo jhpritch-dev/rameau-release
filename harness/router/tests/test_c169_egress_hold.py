@@ -161,11 +161,13 @@ def rig(monkeypatch):
     monkeypatch.setattr(main, "dispatch_to_tier", _dispatch)
     client = testclient.TestClient(main.app, raise_server_exceptions=True)
 
-    def post(content, band="FRONTIER", headers=None):
+    def post(content, band="FRONTIER", headers=None, tools=None):
         h = {"X-Bifrost-Enrichment": "off", "User-Agent": "python-httpx/0.27", "X-Complexity-Hint": band}
         h.update(headers or {})
-        return client.post("/v1/chat/completions", headers=h,
-                           json={"model": "", "messages": [{"role": "user", "content": content}], "stream": False})
+        body = {"model": "", "messages": [{"role": "user", "content": content}], "stream": False}
+        if tools is not None:
+            body["tools"] = tools
+        return client.post("/v1/chat/completions", headers=h, json=body)
     st["post"] = post
     return st
 

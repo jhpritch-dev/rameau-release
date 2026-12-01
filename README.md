@@ -461,9 +461,20 @@ one or because every local tier before it failed. From v1.1 the router first che
 the request may leave the machine. If the messages carry private material, every cloud tier
 is dropped from the cascade and the request is served locally. Private material means
 credential shapes, private and CGNAT addresses, user home paths, email addresses, PEM keys,
-`password=`-style assignments, or a term from your own list. If no local tier is left, the
-answer is a 503 with code `EGRESS_HOLD_NO_LOCAL_TIER`. The request is never sent to the cloud.
-A caller can force the same hold on any request with the header `X-Bifrost-Egress: local`.
+`password=`-style assignments with a literal value, or a term from your own list. If no local
+tier is left, the answer is a 503 with code `EGRESS_HOLD_NO_LOCAL_TIER`. The request is never
+sent to the cloud. A caller can force the same hold on any request with the header
+`X-Bifrost-Egress: local`.
+
+> **Read this before upgrading.** In the default `WORKSHOP` mode the image's COMPLEX and
+> FRONTIER cascades contain **only** a cloud tier (`3-claude`). So in those bands a held request
+> has no local tier left and is answered **503**, not served locally. The patterns are tuned to
+> leave ordinary code alone -- `api_key=None`, `token = useToken()`, `password=os.environ[...]`,
+> `${TOKEN}`-style references, `git@host:org/repo.git` remotes, `==`-pinned four-part versions and
+> `sha256:`-labelled digests do not hold -- but a quoted credential, a real address or path, an
+> email address, or a bare 40+ character hex string (indistinguishable from a key) does. If a
+> COMPLEX or FRONTIER caller must keep working when it sends such material, add a local tier to
+> that band's cascade in `config.py`, exempt the caller (below), or turn the filter off.
 
 | variable | effect | default |
 |---|---|---|
@@ -472,7 +483,26 @@ A caller can force the same hold on any request with the header `X-Bifrost-Egres
 | `BIFROST_PRIVACY_EXEMPT_SOURCES` | comma list of `X-Bifrost-Source` values the filter skips | unset (none exempt) |
 
 Put your terms in the deployment environment, not in a file in this repository. The filter
-holds; it does not mask. A request it cannot read is held too.
+holds; it does not mask. It reads every string anywhere in a message -- content of any shape,
+nested tool results, tool-call arguments as a string or an object -- and a message it cannot
+read (for example one that is not a JSON object) is held as `SCAN_ERROR`, never passed.
+
+**The headers are caller hints, not credentials.** `X-Bifrost-Source` and `X-Bifrost-Egress`
+are set by whoever sends the request, and the router does not authenticate them. Any client
+that can reach the router can claim an exempt source, so `BIFROST_PRIVACY_EXEMPT_SOURCES` is
+a convenience for trusted callers on a network you control, not a security boundary. The
+`local` directive is safe to trust because it only ever removes cloud tiers.
+
+The published router source (`harness/router/`, not the image) also honours
+`X-Bifrost-Egress: cloud` on a request that names a cloud tier directly with `X-Tier-Override`:
+it skips the filter for that one request ("I mean it"). It is just as unauthenticated as the
+other headers. The image does not implement it.
+
+**Known difference.** The image treats any tier whose backend is not `ollama` as cloud; the
+published source treats any `3-*` tier, or one flagged `escalation_only`, as cloud. An ollama
+backend on a remote host, or an ollama `:cloud` model, therefore counts as local in the image.
+If you point a tier at such a backend, give it a `3-*` name or keep it out of bands that must
+stay on your machine.
 
 ### Thinking control for local reasoning models (v1.1)
 
@@ -481,9 +511,19 @@ tier opts in by adding `"thinking": True` (the model can reason; off unless the 
 or `"thinking": False` (always off) to its `TIER_BACKENDS` entry in `config.py`. A request
 that sends a think value goes to ollama's native `/api/chat`, because the OpenAI-compatible
 endpoint ignores the field. Tiers without the key behave exactly as in v1.0, unless the caller
-sends an explicit `"thinking": false`. If a reasoning model spends its whole reply on thinking
-and then stops, that text is returned as the answer. This happens the same way with and
-without streaming, and never when the model was cut off by the token limit.
+sends an explicit `"thinking": false`.
+
+On that native path only: if a reasoning model spends its whole reply on thinking and then
+stops, that text is returned as the answer, the same way with and without streaming, and never
+when the model was cut off by the token limit. A request that sends no thinking value to a tier
+that declares none still takes the v1.0 `/v1` path, where this promotion does not happen. No
+tier in the shipped `config.py` declares `thinking`, so out of the box promotion applies only to
+requests that send the field.
+
+gpt-oss models are the exception to "an explicit `false` is sent": their template cannot turn
+reasoning off, and `think: false` makes them return an empty answer, so the router omits it for
+any model whose name contains `gpt-oss` and sends `think: true` only when the caller asks and
+the tier declares `"thinking": True`.
 
 | variable | effect | default |
 |---|---|---|

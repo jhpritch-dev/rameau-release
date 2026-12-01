@@ -453,6 +453,9 @@ async def two_pass_stream(
     except Exception as e:
         log.error(f"REVIEW: {review_provider} failed ({type(e).__name__}: {e})")
         yield make_sse_chunk(f"\n\n⚠️ *Review failed: {type(e).__name__}. Draft above is unreviewed.*\n")
+        # v1.1-rc2 (review NIT): the answer the caller holds is now the unreviewed draft, so it ends
+        # the way the draft ended -- a draft cut off at "length" must not be reported as "stop".
+        review_fr = review_fr or draft_fr
 
     review_ms = (time.time() - t_review_start) * 1000
     review_ttft = ((review_first_token - t_review_start) * 1000) if review_first_token else 0

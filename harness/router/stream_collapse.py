@@ -7,9 +7,8 @@ dispatches the request upstream NON-streaming and re-emits the single completion
 OpenAI SSE sequence. The caller still receives text/event-stream; it loses only the
 incremental token delivery for that request.
 
-WHY (measured, two points -- read the ceremony draft before changing the default):
-  2026-10-22, opencode -> bifrost-t2-gemma4, captured wire bodies (reference/OUTCOME-the-opencode-
-  lane-executes-now-...-2026-10-22.md s.1, s.3):
+WHY (measured, two points; the capture notes are the maintainer's and are not published):
+  2026-10-22, opencode -> a local gemma-4 tier, captured wire bodies:
     26 tools / 28,818 B tools JSON, stream=true   -> no tool call, 0 of 5 dispatches
     the SAME 26-tool body with stream=false      -> tool call 4 of 4
     5 tools / 11,490 B tools JSON, stream=true    -> completes 6 of 7
@@ -22,8 +21,7 @@ left a whole body of roughly 29 KB (ESTIMATED as 51,162 - 22,305 B; that arm's s
 recorded) that still FAILED, while the 5-tool lane body (33,873 B whole, 11-24 capture)
 WORKED. No whole-body threshold separates those two; a tools-array threshold does.
 
-THE MEASURE is byte-identical to the census that produced the figures above
-(reference/EVIDENCE-completion-opencode-xy-2026-11-24/y2/capture-2026-11-24/census_ref.py):
+THE MEASURE is byte-identical to the census that produced the figures above:
     len(json.dumps(tools, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
 
 DEFAULT: OFF. Unset, empty, "0" or "off" -> no request is ever collapsed, which is the

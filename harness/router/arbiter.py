@@ -105,31 +105,31 @@ class TierStatus(str, Enum):
 MODE_TIER_POLICY: Dict[OperatingMode, Set[str]] = {
     OperatingMode.JARVIS: {
         "1a-coder", "1a-instruct", "1b", "2", "2.5",
-        "3-claude", "3-gemini", "3-groq",
+        "3-claude", "3-groq",
         "E-base", "E-local", "1a-hearth",
     },
     OperatingMode.WORKSHOP: {
         "1a-coder", "1a-instruct",
-        "3-claude", "3-gemini", "3-groq",
+        "3-claude", "3-groq",
         "E-base", "1a-hearth",
     },
     OperatingMode.CLOUD_PLUS: {
-        "3-claude", "3-gemini", "3-groq",
+        "3-claude", "3-groq",
         "E-base", "1a-hearth",
     },
     OperatingMode.WORKSTATION: {
         "1b", "2", "2.5",
-        "3-claude", "3-gemini", "3-groq",
+        "3-claude", "3-groq",
         "E-base", "E-local", "1a-hearth",
     },
     OperatingMode.REMOTE: {
         "1a-coder", "1a-instruct", "1b", "2", "2.5",
-        "3-claude", "3-gemini", "3-groq",
+        "3-claude", "3-groq",
         "E-base", "E-local", "1a-hearth",
     },
     OperatingMode.NOMAD: {
         "1b", "2", "2.5",
-        "3-claude", "3-gemini", "3-groq",
+        "3-claude", "3-groq",
     },
     OperatingMode.WORKSHOP_OFFLINE: {
         "1a-coder", "1a-instruct",
@@ -140,7 +140,7 @@ MODE_TIER_POLICY: Dict[OperatingMode, Set[str]] = {
         "E-base", "E-local", "1a-hearth",
     },
     OperatingMode.DEGRADED: {
-        "3-claude", "3-gemini", "3-groq",
+        "3-claude", "3-groq",
     },
 }
 
@@ -310,7 +310,7 @@ def get_tiers_for_mode(mode: OperatingMode) -> Dict[str, TierInfo]:
     Tiers outside the mode's allowed set are omitted entirely,
     so the Router never sees tiers it shouldn't route to.
     """
-    allowed = MODE_TIER_POLICY.get(mode, {"3-claude", "3-gemini", "3-groq"})
+    allowed = MODE_TIER_POLICY.get(mode, {"3-claude", "3-groq"})   # 3-gemini retired in v1.1
     result: Dict[str, TierInfo] = {}
 
     for tier_id in sorted(allowed):
