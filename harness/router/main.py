@@ -740,7 +740,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="BIFROST Complexity Router",
-    version="1.0.0",
+    version="1.1.0",
     # FastAPI 0.132.0 made Content-Type checking strict: a JSON body with no valid
     # Content-Type header is rejected 422. Verified against 0.141.1 --
     #   strict=True  no-CT -> 422 | strict=False no-CT -> 200.

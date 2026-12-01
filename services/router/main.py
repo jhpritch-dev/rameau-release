@@ -152,7 +152,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="BIFROST Complexity Router",
-    version="1.0.0",
+    version="1.1.0",
     description="Distributed AI inference routing — local-first, privacy-first",
     lifespan=lifespan,
 )
@@ -886,7 +886,7 @@ async def health():
 async def root():
     return {
         "service": "BIFROST Complexity Router",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "mode": settings.current_mode.value,
         "docs": "/docs",
     }
