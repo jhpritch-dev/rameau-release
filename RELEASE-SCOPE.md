@@ -42,6 +42,7 @@ later rewrite un-sends it.
 | configuration | a single documented config surface plus `.env.example` |
 | deployment | Docker Compose, including a profile that runs with no egress |
 | observability | structured logs and basic request metrics |
+| egress hold | the privacy filter that keeps a request carrying private material off cloud tiers, plus the `X-Bifrost-Egress: local` directive -- **added in v1.1 at John's direction, 2026-12-01**; README "Keeping private requests local" |
 | the portal | the existing web UI, as it stands -- **ruled in by John 2026-10-27** |
 | autopilot | the planning graph and its orchestration -- **ruled in by John 2026-10-27** |
 | the shell-MCP server | the delegated-shell MCP service and its compose wiring -- **ruled in by John 2026-11-03** |
