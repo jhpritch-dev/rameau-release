@@ -534,28 +534,6 @@
       "_note": "Cloud/remote API alias; not local-hosted. tool_calls/ctx_len unmeasured (honest gap, 2026-06-24)."
     },
     {
-      "alias": "bifrost-gemini",
-      "model": null,
-      "tier": null,
-      "host": null,
-      "port": null,
-      "tool_calls": null,
-      "ctx_len": null,
-      "vram_gb": null,
-      "tok_s": null,
-      "cold_load_s": null,
-      "profile_tags": [
-        "cloud",
-        "escalation-only"
-      ],
-      "keep_alive_override": null,
-      "quantum_amenable": false,
-      "confidence": null,
-      "outcome_history": [],
-      "classification": "cloud",
-      "_note": "Cloud/remote API alias; not local-hosted. tool_calls/ctx_len unmeasured (honest gap, 2026-06-24)."
-    },
-    {
       "alias": "bifrost-groq",
       "model": null,
       "tier": null,

@@ -63,39 +63,39 @@ class TierStatus(str, Enum):
 MODE_TIER_POLICY: Dict[OperatingMode, Set[str]] = {
     OperatingMode.JARVIS: {
         "1a-coder", "1a-instruct", "1a-hearth", "1b", "2", "2.5",
-        "3-Claude", "3-Gemini", "3-Groq",
+        "3-Claude", "3-Groq",   # 3-Gemini retired in v1.1
         "E-base", "E-local",
     },
     OperatingMode.WORKSHOP: {
         "1a-coder", "1a-instruct", "1a-hearth",
-        "3-Claude", "3-Gemini", "3-Groq",
+        "3-Claude", "3-Groq",   # 3-Gemini retired in v1.1
         "E-base",
     },
     OperatingMode.CLOUD_PLUS: {
         "1a-hearth",
-        "3-Claude", "3-Gemini", "3-Groq",
+        "3-Claude", "3-Groq",   # 3-Gemini retired in v1.1
         "E-base",
     },
     OperatingMode.WORKSTATION: {
         "1a-hearth", "1b", "2", "2.5",
-        "3-Claude", "3-Gemini", "3-Groq",
+        "3-Claude", "3-Groq",   # 3-Gemini retired in v1.1
         "E-base", "E-local",
     },
     OperatingMode.REMOTE: {
         "1a-coder", "1a-instruct", "1a-hearth", "1b", "2", "2.5",
-        "3-Claude", "3-Gemini", "3-Groq",
+        "3-Claude", "3-Groq",   # 3-Gemini retired in v1.1
         "E-base", "E-local",
     },
     OperatingMode.NOMAD: {
         "1b", "2", "2.5",
-        "3-Claude", "3-Gemini", "3-Groq",
+        "3-Claude", "3-Groq",   # 3-Gemini retired in v1.1
     },
     OperatingMode.WORKSHOP_OFFLINE: {
         "1a-coder", "1a-instruct", "1a-hearth",
         "E-base",
     },
     OperatingMode.DEGRADED: {
-        "3-Claude", "3-Gemini", "3-Groq",
+        "3-Claude", "3-Groq",   # 3-Gemini retired in v1.1
     },
 }
 
@@ -208,7 +208,7 @@ def get_tiers_for_mode(mode: OperatingMode) -> Dict[str, TierInfo]:
     Tiers outside the mode's allowed set are omitted entirely,
     so the Router never sees tiers it shouldn't route to.
     """
-    allowed = MODE_TIER_POLICY.get(mode, {"3-Claude", "3-Gemini", "3-Groq"})
+    allowed = MODE_TIER_POLICY.get(mode, {"3-Claude", "3-Groq"})   # 3-Gemini retired in v1.1
     broadcaster_tiers = state.broadcaster.tiers_dict
     result: Dict[str, TierInfo] = {}
 

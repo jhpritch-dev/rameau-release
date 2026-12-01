@@ -238,6 +238,7 @@ def _autopilot_job_runner(
     leg_target: int | None = None,
     warp_seed: dict | None = None,
     profile: str | None = None,
+    egress_hold: str | None = None,
 ) -> None:
     """Background thread: runs AUTOPILOT pipeline and writes result to job registry."""
     import time as _time
@@ -255,6 +256,7 @@ def _autopilot_job_runner(
             leg_target=leg_target,
             warp_seed=warp_seed,
             profile=profile,
+            egress_hold=egress_hold,
         )
         elapsed = _time.time() - _start
         with _AUTOPILOT_JOBS_LOCK:
@@ -1024,6 +1026,12 @@ _TOOL_LOOP_BUDGET_DEFAULT = (12, 300.0)
 # which can put a caller who asked for a LOCAL leaf on a cloud tier. An X-Tier-Override naming one
 # of these gets 400 tier_retired instead. Any other unknown value keeps the old ignore behavior.
 _RETIRED_TIER_OVERRIDES = frozenset({"1a-coder-tool", "npu-tools"})
+
+# v1.1-rc3 (review 2, SF3): tiers retired WITHOUT removing their Tier member. 3-gemini lost its
+# fleet_config entry in v1.1 but keeps its enum member, so it is still classed as cloud if an operator
+# adds it back. X-Tier-Override: 3-gemini therefore PARSED, and was dispatched to a tier with no
+# backend. Refused right after the override block, with the same 400 tier_retired shape.
+_RETIRED_LIVE_TIERS = {"3-gemini": "in v1.1"}
 
 
 def _should_use_tool_loop(model_hint, tools, tier, enrolled):
@@ -1986,7 +1994,8 @@ async def anthropic_messages(request: Request):
         _m_ua = request.headers.get("User-Agent", "").strip()
         _m_tok = re.sub(r"[^a-z0-9._-]", "", _m_ua.split("/")[0].strip().lower())[:24]
         _m_src = ("ua:" + _m_tok) if _m_tok else "unlabeled"
-    _m_hold = privacy_filter.egress_decision(messages, _m_src, request.headers.get("X-Bifrost-Egress"))
+    _m_hold = privacy_filter.egress_decision(messages, _m_src, request.headers.get("X-Bifrost-Egress"),
+                                             tools=_anth_tools)
     if _m_hold:
         _pre_n = len(cascade)
         cascade = [t for t in cascade if not _cloud_tier(t.value)]
@@ -2330,6 +2339,10 @@ async def chat_completions(request: Request):
             settings.anthropic_api_key = _os.environ.get("ANTHROPIC_API_KEY")
         _gid = str(_uuid.uuid4())
         _ap_preserve_thinking = bool(body.get("preserve_thinking", False))
+        # v1.1-rc3 (review 2, SF1): AUTOPILOT returned before any egress decision was made, so neither
+        # X-Bifrost-Egress: local nor private material held it. Decided here and carried into the graph.
+        _ap_hold = privacy_filter.egress_decision(
+            messages, _source, request.headers.get("X-Bifrost-Egress"), tools=tools)
         _ap_t_start = _time.time()
         # v100 -- synthetic routing_decisions row for AUTOPILOT (bypasses NPU classifier).
         try:
@@ -2345,7 +2358,7 @@ async def chat_completions(request: Request):
         except Exception as _exc:
             log.debug(f"v100 AUTOPILOT synthetic routing_decisions write failed: {_exc}")
         try:
-            _r = await asyncio.to_thread(_run, prompt=user_prompt, messages=messages, graph_id=_gid, preserve_thinking=_ap_preserve_thinking)
+            _r = await asyncio.to_thread(_run, prompt=user_prompt, messages=messages, graph_id=_gid, preserve_thinking=_ap_preserve_thinking, egress_hold=_ap_hold)
             _ap_latency_ms = (_time.time() - _ap_t_start) * 1000
             _ap_success = _r.get("status") in ("COMPLETE",)
             metrics.record(RoutingEvent(
@@ -2523,6 +2536,18 @@ async def chat_completions(request: Request):
             log.info(f"TIER_OVERRIDE: forcing tier={_tier_override.value}, skipping cascade")
         except ValueError:
             log.warning(f"TIER_OVERRIDE: unknown tier '{_tier_override_str}', ignoring override")
+    if _tier_override is not None and _tier_override.value in _RETIRED_LIVE_TIERS:
+        log.warning(f"TIER_OVERRIDE: retired tier '{_tier_override.value}' refused (400 tier_retired)")
+        return JSONResponse(
+            status_code=400,
+            content={"error": {
+                "message": f"Tier '{_tier_override.value}' was retired "
+                           f"{_RETIRED_LIVE_TIERS[_tier_override.value]}. Remove the X-Tier-Override "
+                           f"header or name a live tier.",
+                "type": "invalid_request_error",
+                "code": "tier_retired",
+            }},
+        )
 
     # v94 -- inject alias-attached baseline system prompt
     # FLEET-PROFILE-1: dispatch-table-driven; IGOR_BASELINE is the only text in
@@ -2734,10 +2759,12 @@ async def chat_completions(request: Request):
         # the explicit override X-Bifrost-Egress: cloud ("I mean it"), which only a direct address honours.
         # A hold REROUTES to the classified band's local cascade -- the same outcome C169 gives a
         # cascade-routed request -- so automation keeps working, locally; it is not refused.
-        if egress_guard.is_cloud_tier_value(_tier_override.value) and (
+        # v1.1-rc3 (review 2, B-1): _cloud_tier (3-* OR escalation_only), the definition every other gate
+        # uses -- this check alone used the narrower 3-* test.
+        if _cloud_tier(_tier_override.value) and (
                 (request.headers.get("X-Bifrost-Egress") or "").strip().lower() != "cloud"):
             _c171_hold = privacy_filter.egress_decision(
-                messages, _source, request.headers.get("X-Bifrost-Egress"))
+                messages, _source, request.headers.get("X-Bifrost-Egress"), tools=tools)
             if _c171_hold:
                 band = classification.band
                 cascade = [t for t in get_cascade(band) if not _cloud_tier(t.value)]
@@ -2750,6 +2777,14 @@ async def chat_completions(request: Request):
                         content={"error": "egress_hold_no_local_tier", "band": band.value,
                                  "hold": _c171_hold.split(":")[0]},
                     )
+        elif not _cloud_tier(_tier_override.value):
+            # v1.1-rc3 (review 2, B-1): a direct address to a LOCAL tier is decided as well. It needs no
+            # reroute -- it is local already -- but the decision must reach every later stage that can
+            # rebuild or extend the cascade (the tool reroute below, PIPELINE/FANOUT/TWO_PASS), or a
+            # held request addressed to a local tier is carried onto a cloud tier by one of them.
+            # X-Bifrost-Egress: cloud has no meaning for a local address and is ignored here.
+            _c171_hold = privacy_filter.egress_decision(
+                messages, _source, request.headers.get("X-Bifrost-Egress"), tools=tools)
     else:
         band = classification.band
         _raw_cascade = get_cascade(band)
@@ -2809,7 +2844,7 @@ async def chat_completions(request: Request):
     _egress_hold = _c171_hold
     if _tier_override is None:
         _egress_hold = privacy_filter.egress_decision(
-            messages, _source, request.headers.get("X-Bifrost-Egress"))
+            messages, _source, request.headers.get("X-Bifrost-Egress"), tools=tools)
         if _egress_hold:
             _pre_n = len(cascade)
             # _cloud_tier (3-* OR escalation_only), the same definition /v1/messages and C171 use (v1.1-rc2)
@@ -2835,7 +2870,11 @@ async def chat_completions(request: Request):
         # B2 (v1.1 review): the reroute rebuilds from the band's FULL cascade, so it must be told which
         # tiers the gates above removed. Any of them -- egress hold (C169/C171), air-gap, an open cloud
         # breaker -- means NO cloud tier may come back through the rebuild.
-        _no_cloud = bool(_egress_hold) or _air_gapped() or _breaker_blocks_cloud
+        # v1.1-rc3 (review 2, B-1): plus a direct address to a LOCAL tier. The caller named a local model;
+        # the reroute may swap it for a tool-capable local one, never for a cloud tier. Before this, a
+        # direct local address was rebuilt from the nominal COMPLEX band and reached 3-claude.
+        _direct_local = _tier_override is not None and not _cloud_tier(_tier_override.value)
+        _no_cloud = bool(_egress_hold) or _air_gapped() or _breaker_blocks_cloud or _direct_local
         _allow = (lambda t: not _cloud_tier(t.value)) if _no_cloud else None
         cascade, _tool_reroute, _no_capable = tool_aware_reroute(cascade, band, _has_tools, allow=_allow)
         if _no_capable:
@@ -2849,6 +2888,23 @@ async def chat_completions(request: Request):
         if _tool_reroute:
             request.state.bifrost_tool_reroute = _tool_reroute
             log.info(f"TOOL_REROUTE: {_tool_reroute} band={band.value} (tools present, original target not tool-capable)")
+
+    # v1.1-rc3 (review 2, B-1): the last word before dispatch. Every gate above removes cloud tiers from
+    # a held request on its own path; this one checks the RESULT, so a path added later that rebuilds the
+    # cascade cannot quietly undo them. It should never fire -- an ERROR line here is a routing bug.
+    if _egress_hold:
+        _leaked = [t.value for t in cascade if _cloud_tier(t.value)]
+        if _leaked:
+            log.error(f"EGRESS_HOLD_FIREWALL: cloud tier(s) {_leaked} reached a held cascade "
+                      f"({_egress_hold}); removed before dispatch")
+            cascade = [t for t in cascade if not _cloud_tier(t.value)]
+            if not cascade:
+                _record_declared_failure("REFUSED", "refused_egress_hold", _leaked, band.value)
+                return JSONResponse(
+                    status_code=503,
+                    content={"error": "egress_hold_no_local_tier", "band": band.value,
+                             "hold": _egress_hold.split(":")[0]},
+                )
 
     if settings.log_routing_decisions:
         log.info(
@@ -3180,6 +3236,15 @@ async def chat_completions(request: Request):
         and pipeline_requested(request.headers.get("X-Bifrost-Pipeline"), body.get("pipeline"))
     )
     _pipeline_stages = select_pipeline_stages(band) if _pipeline_requested else None
+    if _pipeline_stages and (_egress_hold or _air_gapped()):
+        # v1.1-rc3 (review 2, SF2): stages come from fleet_config, not from the cascade the holds above
+        # filtered. A held (or air-gapped) request keeps only the local stages; with none left it falls
+        # through to the local cascade below instead of entering the pipeline.
+        _pipe_kept = [s for s in _pipeline_stages if not _cloud_tier(str(s.get("tier")))]
+        if len(_pipe_kept) != len(_pipeline_stages):
+            log.info(f"PIPELINE: egress hold ({_egress_hold or 'air_gapped'}) dropped "
+                     f"{len(_pipeline_stages) - len(_pipe_kept)} cloud stage(s)")
+        _pipeline_stages = _pipe_kept or None
     _pipe_first_tier = None
     if _pipeline_stages:
         try:
@@ -3257,7 +3322,18 @@ async def chat_completions(request: Request):
     # select_pipeline_stages both consult _moa_mode(), which returns None and logs an
     # ERROR when both blocks are enabled. So the ORDER of these two branches carries no
     # precedence -- at most one can ever be non-None.
-    _fanout_cfg = select_fanout_config(band)
+    # v1.1-rc3 (review 2): a direct tier address wins here too, as it already did for the pipeline --
+    # fan-out would answer a request that named one model with candidates from the config.
+    _fanout_cfg = select_fanout_config(band) if _tier_override is None else None
+    if _fanout_cfg and (_egress_hold or _air_gapped()):
+        # v1.1-rc3 (review 2, SF2): same as the pipeline above -- candidates come from fleet_config. A
+        # held request keeps the local candidates only; with none left it skips fan-out.
+        _fan_all = _fanout_cfg.get("candidates") or []
+        _fan_kept = [c for c in _fan_all if not _cloud_tier(str((c or {}).get("tier")))]
+        if len(_fan_kept) != len(_fan_all):
+            log.info(f"FANOUT: egress hold ({_egress_hold or 'air_gapped'}) dropped "
+                     f"{len(_fan_all) - len(_fan_kept)} cloud candidate(s)")
+        _fanout_cfg = dict(_fanout_cfg, candidates=_fan_kept) if _fan_kept else None
     if _fanout_cfg:
         _fan_cands = _fanout_cfg.get("candidates") or []
         _fan_first_tier = None
@@ -3324,8 +3400,14 @@ async def chat_completions(request: Request):
             headers=_fanout_headers,
         )
 
+    # v1.1-rc3 (review 2, B-2): a held request never takes TWO_PASS -- its second pass is a cloud review
+    # that would receive the original messages. Mirrors the image (services/router/main.py). It also
+    # never takes it when the caller addressed a tier directly: TWO_PASS would substitute its own
+    # draft tier for the one the caller named.
     use_two_pass = (
         strategy == RoutingStrategy.TWO_PASS
+        and not _egress_hold
+        and _tier_override is None
         and band_order.index(band) >= band_order.index(min_band_for_two_pass)
     )
 
@@ -3345,6 +3427,7 @@ async def chat_completions(request: Request):
                 local_tier=local_tier,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                egress_hold=_egress_hold,
             ):
                 yield chunk
             total_ms = (time.time() - t_start) * 1000
@@ -4126,9 +4209,9 @@ _ADVERTISED_MODEL_IDS: set[str] = {
     # 2026-09-09.
     "bifrost-synthesis",
     "bifrost-coder-super",
-    # v117 V117-CLOUD-TIERS-CONSOLIDATED-1 (2026-05-20): alias surface for existing
-    # T3_GEMINI + T3_FAST tiers (both escalation_only=true).
-    "bifrost-gemini",
+    # v117 V117-CLOUD-TIERS-CONSOLIDATED-1 (2026-05-20): alias surface for the T3_FAST tier.
+    # v1.1-rc3 (review 2, SF3): "bifrost-gemini" removed -- its tier is retired, so the alias is
+    # no longer advertised and a request naming it gets 400 model_not_found.
     "bifrost-groq",
     # v162 T3-ESCALATION-REDESIGN (2026-06-13): capability-routed cloud tiers
     "bifrost-cerebras",
@@ -4190,7 +4273,6 @@ async def list_models():
         # v115 V115-OPENROUTER-1 (2026-05-20): cloud cascade via OpenRouter
         {"id": "bifrost-openrouter",   "object": "model", "owned_by": "bifrost", "description": "Cloud cascade via OpenRouter (vendor-agnostic). Default anthropic/claude-sonnet-4-5; catalog includes claude-opus-4-7, gpt-4o, llama-3.3-70b-instruct, gemini-2.0-flash. Bearer auth via k8s secret openrouter-api. (escalation only)"},
         # v117 V117-CLOUD-TIERS-CONSOLIDATED-1 (2026-05-20): cloud cascade aliases for existing T3_GEMINI + T3_FAST
-        {"id": "bifrost-gemini",       "object": "model", "owned_by": "bifrost", "description": "T3 Gemini direct cloud cascade; default gemini-2.5-flash. DO NOT ASSUME FREE: the 'free tier 1500 RPD' note that stood here until 2026-09-01 described gemini-2.0-flash, which Google deprecated; billing for this lane is not asserted by the router. OpenAI-compat via PROVIDER_DEFAULTS[gemini]. escalation_only=true in fleet_config, but naming this alias directly bypasses that -- 226/226 calls to date arrived that way, not by escalation."},
         {"id": "bifrost-groq",         "object": "model", "owned_by": "bifrost", "description": "T3 Groq direct cloud cascade; default llama-3.3-70b-versatile (free tier with rate limit). Serves the existing T3_FAST tier. OpenAI-compat via PROVIDER_DEFAULTS[groq]. (escalation only)"},
         # v162 T3-ESCALATION-REDESIGN (2026-06-13): capability-routed cloud tiers
         {"id": "bifrost-cerebras",     "object": "model", "owned_by": "bifrost", "description": "T3 Cerebras (llama-3.3-70b, ~2000 tok/s free). Capability affinity: agent/coding/speed/trivial. OpenAI-compat via PROVIDER_DEFAULTS[cerebras]; CEREBRAS_API_KEY pending. (escalation only until keyed)"},
@@ -5098,6 +5180,13 @@ async def autopilot_submit(request: Request):
             })
         profile = _profile_raw.lower()
 
+    # v1.1-rc3 (review 2, SF1): the same egress decision chat_completions makes. The submit endpoint
+    # carries the caller's X-Bifrost-Source and X-Bifrost-Egress headers like any other request.
+    _sub_src = request.headers.get("X-Bifrost-Source", "").strip().lower() or "autopilot-submit"
+    _sub_hold = privacy_filter.egress_decision(
+        messages if messages else [{"role": "user", "content": prompt}],
+        _sub_src, request.headers.get("X-Bifrost-Egress"))
+
     graph_id = str(_uuid.uuid4())
     with _AUTOPILOT_JOBS_LOCK:
         # H89: bound the table on the way in, so it cannot grow without a submission.
@@ -5121,6 +5210,7 @@ async def autopilot_submit(request: Request):
             "leg_target":         leg_target,   # None = auto (>=2); N = pinned to exactly N
             "route_override":     route_override,  # auto | decompose | direct
             "profile":            profile,      # None | research | orchestrator | coding | general
+            "egress_hold":        (_sub_hold or "").split(":")[0] or None,
             # Filled by autopilot_graph._update_job_gate the moment the gate decides
             # (milliseconds in), so "why did this decompose?" is answerable even for a run
             # that never finishes.
@@ -5130,7 +5220,7 @@ async def autopilot_submit(request: Request):
 
     t = threading.Thread(
         target=_autopilot_job_runner,
-        args=(graph_id, prompt, messages, preserve_thinking, leg_target, warp_seed, profile),
+        args=(graph_id, prompt, messages, preserve_thinking, leg_target, warp_seed, profile, _sub_hold),
         daemon=True,
     )
     t.start()
@@ -5603,7 +5693,7 @@ async def livez():
 async def root():
     return {
         "service": "BIFROST Complexity Router",
-        "version": "66",
+        "version": app.version,   # v1.1-rc3 (review 2): was a stale literal "66"
         "mode": settings.current_mode.value,
         "docs": "/docs",
     }

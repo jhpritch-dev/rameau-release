@@ -7,6 +7,7 @@ mostly a pass-through with model override and streaming relay.
 """
 
 import json
+import logging
 import time
 import uuid
 from typing import AsyncIterator
@@ -14,6 +15,8 @@ from typing import AsyncIterator
 import httpx
 
 from config import Tier, TIER_BACKENDS, settings
+
+log = logging.getLogger("bifrost.ollama")
 
 
 async def ollama_chat_completion(
@@ -170,10 +173,52 @@ async def _stream_ollama_generate(
 # Internal: native /api/chat (used only when a think value is sent)
 # ---------------------------------------------------------------------------
 
+def _native_messages(messages: list) -> list:
+    """OpenAI messages -> ollama /api/chat messages (v1.1-rc3, review 2 SF5).
+
+    /api/chat takes `content` as a STRING plus an optional `images` list of base64 strings. An
+    OpenAI client may send content as a list of parts ({"type": "text"} / {"type": "image_url"}),
+    which /api/chat rejects -- so a caller that set `thinking` and sent parts failed locally and was
+    escalated. Text parts are joined; a data: URL image becomes an `images` entry; an image given
+    by remote URL cannot be fetched by ollama and is dropped with a warning."""
+    out = []
+    for m in messages or []:
+        if not isinstance(m, dict) or not isinstance(m.get("content"), list):
+            out.append(m)
+            continue
+        texts, images = [], []
+        for part in m["content"]:
+            if not isinstance(part, dict):
+                continue
+            ptype = part.get("type")
+            if ptype in ("text", "input_text") and isinstance(part.get("text"), str):
+                texts.append(part["text"])
+            elif ptype == "image_url":
+                url = part.get("image_url")
+                url = url.get("url") if isinstance(url, dict) else url
+                if isinstance(url, str) and url.startswith("data:") and "," in url:
+                    images.append(url.split(",", 1)[1])
+                else:
+                    log.warning("native /api/chat: an image given by remote URL was dropped "
+                                "(ollama takes base64 images only)")
+        nm = {k: v for k, v in m.items() if k != "content"}
+        nm["content"] = "\n".join(texts)
+        if images:
+            nm["images"] = list(m.get("images") or []) + images
+        out.append(nm)
+    return out
+
+
+def _finish_reason(done_reason) -> str:
+    """ollama's done_reason -> an OpenAI finish_reason. Only "length" means anything to a client;
+    every other value ("stop", "load", "unload", ...) is a normal stop (v1.1-rc3, review 2 SF5)."""
+    return "length" if done_reason == "length" else "stop"
+
+
 def _native_payload(payload: dict, stream: bool) -> dict:
     """The /api/chat body for an OpenAI-shaped payload. Options are nested there."""
-    native = {"model": payload["model"], "messages": payload["messages"], "stream": stream,
-              "think": payload["think"]}
+    native = {"model": payload["model"], "messages": _native_messages(payload["messages"]),
+              "stream": stream, "think": payload["think"]}
     opts = {}
     if "temperature" in payload:
         opts["temperature"] = payload["temperature"]
@@ -245,7 +290,7 @@ async def _stream_ollama_native_chat(url: str, payload: dict) -> AsyncIterator[s
                         yield _chunk({"content": thinking}, _bifrost_reasoning_promoted=True,
                                      _bifrost_reasoning_field="thinking")
                     pt, ct = obj.get("prompt_eval_count", 0), obj.get("eval_count", 0)
-                    yield _chunk({}, done_reason,
+                    yield _chunk({}, _finish_reason(done_reason),
                                  usage={"prompt_tokens": pt, "completion_tokens": ct,
                                         "total_tokens": pt + ct})
                     yield "data: [DONE]\n\n"
@@ -272,7 +317,7 @@ async def _request_ollama_native_chat(url: str, payload: dict) -> dict:
         "object": "chat.completion",
         "created": int(time.time()),
         "model": payload["model"],
-        "choices": [{"index": 0, "message": out_msg, "finish_reason": done_reason}],
+        "choices": [{"index": 0, "message": out_msg, "finish_reason": _finish_reason(done_reason)}],
         "usage": {
             "prompt_tokens": data.get("prompt_eval_count", 0),
             "completion_tokens": data.get("eval_count", 0),

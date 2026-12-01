@@ -261,6 +261,7 @@ async def two_pass_stream(
     local_tier: Tier,
     temperature: float = 0.7,
     max_tokens: int | None = None,
+    egress_hold: str | None = None,
 ) -> AsyncIterator[str]:
     """
     Generator that streams both passes to the user:
@@ -364,6 +365,18 @@ async def two_pass_stream(
 
     # C123 (2026-10-13): the air gap refuses the cloud review. Checked after the draft and the
     # gate, so a POST /airgap flip during the draft counts; the draft is delivered as final.
+    # v1.1-rc3 (review 2, B-2): a held request never reaches the cloud reviewer. main.py already keeps a
+    # held request out of TWO_PASS; this is the generator refusing on its own, so a caller that reaches it
+    # some other way cannot send the original messages to the cloud. Delivered like the air-gap refusal.
+    if review_kind != "local" and egress_hold:
+        log.warning(f"EGRESS_HOLD: path=two_pass cloud review on {review_provider} refused ({egress_hold}); "
+                    f"draft delivered unreviewed")
+        yield make_sse_chunk("\n\n*Cloud review refused: this request is held local. "
+                             "The draft above is unreviewed.*\n")
+        yield make_sse_chunk("", finish_reason=draft_fr or "stop")
+        yield "data: [DONE]\n\n"
+        return
+
     if review_kind != "local" and airgap.air_gapped():
         log.warning(f"AIR_GAPPED_BLOCK: path=two_pass cloud review on {review_provider} refused; "
                     f"draft delivered unreviewed")

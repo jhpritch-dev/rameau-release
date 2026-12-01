@@ -15,6 +15,10 @@ MAIN_FMT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 
 _PROBE = r'''
 import logging, socket
+# v1.1-rc3 (review 2, SF7): the probe imports main in a fresh process, where the root conftest's
+# network guard is not installed -- install it here too, so this test cannot reach a local service.
+from shared.netguard import install as _install_netguard
+_install_netguard()
 socket.gethostname = lambda: "bifrost-router-6c5b964d86-zxslb"   # a pod name: maps to no fleet machine
 import main
 root = logging.getLogger()

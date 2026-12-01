@@ -461,10 +461,28 @@ one or because every local tier before it failed. From v1.1 the router first che
 the request may leave the machine. If the messages carry private material, every cloud tier
 is dropped from the cascade and the request is served locally. Private material means
 credential shapes, private and CGNAT addresses, user home paths, email addresses, PEM keys,
-`password=`-style assignments with a literal value, or a term from your own list. If no local
-tier is left, the answer is a 503 with code `EGRESS_HOLD_NO_LOCAL_TIER`. The request is never
-sent to the cloud. A caller can force the same hold on any request with the header
-`X-Bifrost-Egress: local`.
+`password=`-style assignments with a literal value, UNC paths, IPv6 unique-local addresses, or
+a term from your own list. If no local tier is left, the answer is a 503 with code
+`EGRESS_HOLD_NO_LOCAL_TIER`. The request is never sent to the cloud. A caller can force the
+same hold on any request with the header `X-Bifrost-Egress: local`.
+
+In the published source the hold covers every way a request can be routed: the classifier's
+cascade, a tier named directly with `X-Tier-Override` or a model alias, the tool-aware reroute,
+the TWO_PASS, PIPELINE and FANOUT strategies, AUTOPILOT (through `chat/completions` and
+`/autopilot/submit`, where every cloud leg of a held graph is refused) and `/v1/messages`. A
+request addressed directly to a LOCAL tier is never moved onto a cloud tier, held or not; if it
+carries tools and no local tier in its band can call them, the answer is 503
+`no_tool_capable_tier`.
+
+Documentation stand-ins are not treated as private: addresses at the reserved example domains
+(`example.com`, `.org`, `.net`, and names under `.example`, `.test`, `.invalid`, `.localhost`),
+placeholder user names in home-directory paths (`user`, `username`, `you`, `Public`), masked values
+(`password: ********`), templates (`${X}`, `{{x}}`, `{x}`, `<your-token>`) and a shell's
+`pwd: /var/www`. Literal values hold, including ones that only look like code (a dotted
+password, or one that starts with `$`). Two things still hold that are often not
+private, because nothing in the text tells them apart from something that is: a four-part
+version written without `==` (it reads as an address) and container or cluster addresses
+(Docker's default bridge range, Kubernetes' default service range), which ARE private addresses.
 
 > **Read this before upgrading.** In the default `WORKSHOP` mode the image's COMPLEX and
 > FRONTIER cascades contain **only** a cloud tier (`3-claude`). So in those bands a held request
@@ -528,6 +546,40 @@ the tier declares `"thinking": True`.
 | variable | effect | default |
 |---|---|---|
 | `BIFROST_THINK_OMIT_MODELS` | comma list of model-name substrings whose template ignores `think=False`; for these the router's default omits the field (an explicit caller `false` is still sent) | unset (none) |
+
+On the native path a message whose `content` is a list of parts is converted to ollama's form
+(text parts joined, `data:` URL images passed as `images`; an image given by remote URL is
+dropped, since ollama cannot fetch it), and `finish_reason` is `length` when ollama reports a
+token-limit stop and `stop` otherwise.
+
+### Upgrading from 1.0
+
+Read this before you deploy v1.1 over a v1.0 install. Three behaviours change with no new
+configuration:
+
+1. **COMPLEX requests now go to Claude, a paid tier, in three modes.** In the image's
+   `WORKSHOP` (the default), `CLOUD_PLUS` and `CLOUD_ONLY` modes the COMPLEX cascade was
+   `3-gemini` (Gemini 2.5 Flash). `3-gemini` is retired, and the cascade is now `3-claude`
+   (`claude-sonnet-4-5`), the tier FRONTIER already used; the TWO_PASS reviewer for COMPLEX
+   follows it. Claude is billed per token at a higher rate than Gemini Flash.
+   - **A deployment with only a Gemini key** (no `ANTHROPIC_API_KEY`) now fails every COMPLEX
+     request in those modes where v1.0 answered it. Either set `ANTHROPIC_API_KEY`, or restore
+     Gemini: add a `T3_GEMINI` entry back to `TIER_BACKENDS` in `services/router/config.py`
+     (`type: openai_compat`, `provider: gemini`, `model: gemini-2.5-flash`) and put `Tier.T3_GEMINI`
+     back at the head of those modes' COMPLEX cascades. It is still treated as a cloud tier, so
+     the privacy hold covers it.
+2. **A request carrying private material, or sent with `X-Bifrost-Egress: local`, never reaches
+   a cloud tier.** In `WORKSHOP` the image's COMPLEX and FRONTIER cascades contain only
+   `3-claude`, so such a request in those bands is answered **503
+   `EGRESS_HOLD_NO_LOCAL_TIER`** where v1.0 sent it to the cloud. See "Keeping private requests
+   local" above for what counts and for the three ways to keep those callers working.
+3. **TWO_PASS replies end with the backend's real `finish_reason`** (`length` when the draft or
+   the review hit `max_tokens`) instead of always `stop`.
+
+In the published source, also: a request that names a tier directly (alias or `X-Tier-Override`)
+no longer takes TWO_PASS, which used to replace the named tier with its own draft tier and a
+cloud reviewer, and `bifrost-gemini` is no longer advertised (naming it is a 400
+`model_not_found`; `X-Tier-Override: 3-gemini` is a 400 `tier_retired`).
 
 ### What you need
 

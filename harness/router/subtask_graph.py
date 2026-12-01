@@ -11,6 +11,7 @@ import asyncio
 import nest_asyncio
 nest_asyncio.apply()
 import hashlib
+import threading
 import uuid
 import re as _re   # module-level: _extract_reasoning + verify helpers call _re.* (was only a local import at one call site -> NameError elsewhere)
 import logging
@@ -323,6 +324,30 @@ _CLOUD_TIERS = {Tier.T3_CLAUDE, Tier.T3_GEMINI, Tier.T3_FAST}
 # LOCAL misroute, the same failure the UNMAPPED-tier guard at line 950 exists to catch.
 # Set this to True to restore paid subtask legs. That is the ONLY edit needed to get them back.
 _ALLOW_PAID_CLOUD_LEGS = False
+
+# v1.1-rc3 (review 2, SF1): graphs whose REQUEST was held local -- X-Bifrost-Egress: local, or private
+# material found by the privacy filter on the submitted prompt. Every cloud leg of such a graph is
+# refused, whatever its own messages contain: a leg is derived from the held prompt, and the per-leg
+# scan below only sees the leg's rewritten text. Keyed by graph_id; run_autopilot adds and removes it.
+_EGRESS_HELD_GRAPHS: dict[str, str] = {}
+_EGRESS_HELD_LOCK = threading.Lock()
+
+
+def hold_graph_local(graph_id: str, reason: str) -> None:
+    with _EGRESS_HELD_LOCK:
+        _EGRESS_HELD_GRAPHS[graph_id] = reason
+
+
+def release_graph_hold(graph_id: str) -> None:
+    with _EGRESS_HELD_LOCK:
+        _EGRESS_HELD_GRAPHS.pop(graph_id, None)
+
+
+def graph_hold(graph_id: str | None) -> str | None:
+    if not graph_id:
+        return None
+    with _EGRESS_HELD_LOCK:
+        return _EGRESS_HELD_GRAPHS.get(graph_id)
 
 _CLOUD_COST_PER_TOKEN = {
     Tier.T3_CLAUDE: 3.0 / 1_000_000,
@@ -1020,6 +1045,7 @@ async def _call_tier(
     messages: list[dict],
     think: bool = False,
     num_ctx: int | None = None,
+    graph_id: str | None = None,
 ) -> tuple[str, str, int, float, dict]:
     """Call a tier backend. Returns (response_text, raw_text, tokens_used, cost_usd, usage).
 
@@ -1083,6 +1109,29 @@ async def _call_tier(
         # one the budget and paid-leg refusals below return, so every caller already handles it.
         log.warning("AIR_GAPPED_BLOCK: path=autopilot leg on %s refused (air-gapped)", tier.value)
         return "", "", 0, 0.0, {}
+    if tier in _OPENROUTER_FREE_TIERS or tier in _CLOUD_TIERS:
+        # C170 (2026-11-23): PRIVACY HOLD for automated graph legs -- the C169 filter, which only ran on
+        # chat_completions. A leg carrying private material is refused with EXACTLY the free-budget refusal's
+        # shape, so every caller already handles it (no new failure mode). Graph legs have no exempt
+        # source: they are automated by construction. BIFROST_PRIVACY_FILTER=off disables the scan here too.
+        # v1.1-rc3 (review 2, SF1): it now runs ahead of BOTH cloud branches -- it sat inside the free-tier
+        # branch only, so a paid leg was guarded by _ALLOW_PAID_CLOUD_LEGS alone -- and it also refuses
+        # every cloud leg of a graph whose submitted request was held (graph_hold), not only legs whose
+        # own rewritten text still matches.
+        _gh = graph_hold(graph_id)
+        if _gh:
+            log.warning("EGRESS_HOLD: leg on %s refused (graph %s held: %s); handled as a free-budget refusal",
+                        tier.value, graph_id, _gh)
+            return "", "", 0, 0.0, {}
+        try:
+            import privacy_filter as _pf
+            _pk = _pf.private_kinds(messages) if _pf.filter_enabled() else []
+        except Exception:
+            _pk = ["SCAN_ERROR"]
+        if _pk:
+            log.warning("PRIVACY_HOLD: leg on %s refused (kinds=%s); handled as a free-budget refusal",
+                        tier.value, ",".join(_pk))
+            return "", "", 0, 0.0, {}
     if tier in _OPENROUTER_FREE_TIERS:
         # 2026-09-07 (v423): the OpenRouter :free tiers. Before this branch existed the
         # cloud path below called Anthropic for EVERY cloud tier, with no model argument --
@@ -1099,19 +1148,7 @@ async def _call_tier(
             _fb = _get_free_budget()
         except Exception:
             _fb = None
-        # C170 (2026-11-23): PRIVACY HOLD for automated graph legs -- the C169 filter, which only ran on
-        # chat_completions. A leg carrying private material is refused with EXACTLY the free-budget refusal's
-        # shape below, so every caller already handles it (no new failure mode). Graph legs have no exempt
-        # source: they are automated by construction. BIFROST_PRIVACY_FILTER=off disables it here too.
-        try:
-            import privacy_filter as _pf
-            _pk = _pf.private_kinds(messages) if _pf.filter_enabled() else []
-        except Exception:
-            _pk = ["SCAN_ERROR"]
-        if _pk:
-            log.warning("PRIVACY_HOLD: leg on %s refused (kinds=%s); handled as a free-budget refusal",
-                        tier.value, ",".join(_pk))
-            return "", "", 0, 0.0, {}
+        # (the C170 privacy hold for this leg ran above, ahead of both cloud branches)
         if _fb is not None:
             _d = _fb.check(tier.value)
             if not _d.allow:
@@ -2394,7 +2431,8 @@ async def _execute_async(state: SubtaskState) -> dict:
                     _loop_reason, spec.graph_id, spec.subtask_id,
                 )
                 text, raw_text, tokens, cost, _leg_usage = await _call_tier(
-                    tier, messages, think=spec.think, num_ctx=_leaf_num_ctx
+                    tier, messages, think=spec.think, num_ctx=_leaf_num_ctx,
+                    graph_id=getattr(spec, "graph_id", None),
                 )
                 if _leg_tool_loop is not None:
                     _leg_tool_loop["fell_back_to_plain_call"] = True
@@ -2402,7 +2440,8 @@ async def _execute_async(state: SubtaskState) -> dict:
                 text = strip_think_blocks(raw_text)
         else:
             text, raw_text, tokens, cost, _leg_usage = await _call_tier(
-                tier, messages, think=spec.think, num_ctx=_leaf_num_ctx
+                tier, messages, think=spec.think, num_ctx=_leaf_num_ctx,
+                graph_id=getattr(spec, "graph_id", None),
             )
         checksum = compute_checksum(text)
 

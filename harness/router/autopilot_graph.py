@@ -5670,6 +5670,7 @@ def run_autopilot(
     preserve_thinking: bool = False,
     leg_target: int | None = None,
     profile: str | None = None,
+    egress_hold: str | None = None,
 ) -> dict:
     """
     Submit a task to the AUTOPILOT pipeline and return the final
@@ -5690,6 +5691,22 @@ def run_autopilot(
 
     if profile is not None and profile not in _AUTOPILOT_PROFILES:
         raise ValueError(f"The profile must be one of {_AUTOPILOT_PROFILES} or None. Received: {profile!r}")
+
+    # v1.1-rc3 (review 2, SF1): a held request (X-Bifrost-Egress: local, or private material in the
+    # submitted prompt) runs with every cloud leg refused. The hold is keyed by graph_id and held for
+    # the whole run, so legs on worker threads see it; subtask_graph._call_tier refuses them.
+    if egress_hold:
+        import uuid as _ap_uuid
+        import subtask_graph as _ap_sg
+        graph_id = graph_id or str(_ap_uuid.uuid4())
+        _ap_sg.hold_graph_local(graph_id, egress_hold)
+        log.info(f"AUTOPILOT egress hold ({egress_hold}): graph {graph_id} runs with cloud legs refused")
+        try:
+            return run_autopilot(prompt, messages=messages, warp_seed=warp_seed, budget_usd=budget_usd,
+                                 graph_id=graph_id, trace_id=trace_id, preserve_thinking=preserve_thinking,
+                                 leg_target=leg_target, profile=profile, egress_hold=None)
+        finally:
+            _ap_sg.release_graph_hold(graph_id)
 
     log.info("Starting run_autopilot with prompt: %s", prompt[:120])
     gid = graph_id or str(uuid.uuid4())

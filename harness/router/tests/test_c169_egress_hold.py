@@ -39,7 +39,7 @@ def _env(monkeypatch):
     ("ssh to /home/alice/repo", "NIXPATH"),  # rameau-scan: allow user-home-path -- test fixture: the filter/redaction must detect this shape
     ("the box at 192.168.7.20 is down", "PRIVIP"),  # rameau-scan: allow -- test fixture: the filter/redaction must detect this shape
     ("tailscale peer 100.101.2.3", "CGNAT"),  # rameau-scan: allow -- test fixture: the filter/redaction must detect this shape
-    ("mail me at someone@example.org", "EMAIL"),
+    ("mail me at someone@northwind-labs.io", "EMAIL"),   # rc3: reserved example domains no longer hold
     (_PEM_FIXTURE, "PEM"),
     ("password = hunter2hunter2", "KEYVALUE"),
     ("api_key: " + "abcdef" + "123456", "KEYVALUE"),  # assembled at runtime: no key-shaped literal in the source

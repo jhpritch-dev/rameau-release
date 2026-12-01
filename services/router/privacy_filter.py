@@ -57,16 +57,17 @@ _EXTRA_PATTERNS: list[tuple[str, re.Pattern]] = [
     ("CGNAT", re.compile(r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b")),
     # PEM private key block.
     ("PEM", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
-    # credential-shaped assignment: password=..., api_key: ..., token = "..."
-    # v1.1-rc2 (review SF1): an UNQUOTED value that is plainly code, not a credential, does not hold --
-    # a null/boolean literal (api_key=None), a call, attribute or subscript (token = useToken(),
-    # password=os.environ["PW"], key=self.key), or an env/template reference ($TOKEN, ${TOKEN},
-    # %TOKEN%, <your-token>). A QUOTED value is always a literal and still holds, as does any bare
-    # value that is not one of those shapes (password=hunter2hunter2).
-    ("KEYVALUE", re.compile(r"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|auth[_-]?token|token)"
-                            r"\s*[:=]\s*(?:[\"'](?!__BIFROST_)(?!\$\{)(?!<[^\s>]*>)[^\s\"']{6,}"
-                            r"|(?!__BIFROST_)(?!(?:none|null|nil|true|false|undefined)\b)(?![$%<{])"
-                            r"(?![A-Za-z_]\w*\s*(?:\(|\[|\.[A-Za-z_]))[^\s\"']{6,})")),
+    # credential-shaped assignment: password=..., api_key: ..., token = "...". The match only FINDS
+    # the shape; _keyvalue_is_credential below decides whether the value is a credential or code.
+    # A quoted key (JSON / YAML: "password": "...") counts as well -- v1.1-rc3.
+    ("KEYVALUE", re.compile(r"(?i)\b(?P<key>password|passwd|pwd|secret|api[_-]?key|access[_-]?key"
+                            r"|auth[_-]?token|token)[\"']?\s*[:=]\s*(?P<val>\"[^\"\r\n]*\"|'[^'\r\n]*'"
+                            r"|\$\{[^}\r\n]*\}|\{\{[^}\r\n]*\}\}|\{[^{}\s]*\}|[^\s\"',;)\]}]+)")),
+    # v1.1-rc3 (review 2, SF4): a UNC path names a host and a share (\\fileserver\finance\...).
+    ("UNCPATH", re.compile(r"(?<![\\\w])\\\\[A-Za-z0-9][A-Za-z0-9.\-]+\\[A-Za-z0-9$._\-]+")),
+    # v1.1-rc3 (review 2, SF4): an IPv6 unique-local address (fc00::/7), the v6 private range.
+    ("PRIVIP6", re.compile(r"(?i)(?<![0-9a-f:])f[cd][0-9a-f]{2}:(?:[0-9a-f]{0,4}:){1,6}[0-9a-f]{0,4}"
+                           r"(?![0-9a-f:])")),
 ]
 
 # v1.1-rc2 (review SF1): the HOLD decision uses tighter versions of three shared patterns. The
@@ -74,8 +75,6 @@ _EXTRA_PATTERNS: list[tuple[str, re.Pattern]] = [
 # string or a digest is harmless there, but HOLDING a request on one sends an ordinary code prompt
 # to a 503 in a mode whose band is cloud-only. Keyed by kind; replaces the base pattern of that kind.
 _HOLD_OVERRIDES: dict[str, re.Pattern] = {
-    # an scp-style git remote (git@github.com:org/repo.git) is not an e-mail address
-    "EMAIL": re.compile(r"\b(?!git@[A-Za-z0-9.\-]+:)[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"),
     # not after a version operator or a v (a four-part version pinned with ==, >=, ~= or written
     # v-prefixed, whose first part happens to be 10), and not the first four parts of a longer
     # dotted run (a five-part version)
@@ -86,11 +85,94 @@ _HOLD_OVERRIDES: dict[str, re.Pattern] = {
     # still holds: nothing distinguishes it from a 64-hex key.
     "HEXSECRET": re.compile(r"(?<![Ss][Hh][Aa]1[:=])(?<![Ss][Hh][Aa]\d{3}[:=])"
                             r"\b(?![A-Fa-f0-9]{40}\b)[A-Fa-f0-9]{40,}\b"),
+    # v1.1-rc3 (review 2, SF4): a Windows user path in ANY case, either slash (an all-lower-case one was missed).
+    # One pattern for both WINPATH entries; the user segment is group "user" for the exemption below.
+    "WINPATH": re.compile(r"(?i)(?<![A-Za-z0-9])[A-Za-z]:[\\/]Users[\\/](?P<user>[^\\/:*?\"<>|\r\n\s]+)"),
+    "NIXPATH": re.compile(r"/(?:home|Users)/(?P<user>[^/\s\"':;,]+)"),
+    # an scp-style git remote (git@github.com:org/repo.git) is not an e-mail address (rc2)
+    "EMAIL": re.compile(r"\b(?!git@[A-Za-z0-9.\-]+:)[A-Za-z0-9._%+\-]+@(?P<domain>[A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b"),
+}
+
+# ---- v1.1-rc3 (review 2, SF4): matches that are not private material ------------------------------
+# RFC 2606 / RFC 6761 reserve these names for documentation and testing; nobody receives mail there.
+_EXAMPLE_DOMAIN = re.compile(r"(?i)(?:^|\.)(?:example\.(?:com|org|net)|example|test|invalid|localhost)$")
+# a placeholder user in a documentation path (a home directory named user, Public or <you>) names nobody
+# (deliberately short: a word that could be someone's account name -- alice, admin, dev -- still holds)
+_PLACEHOLDER_USERS = frozenset({
+    "user", "username", "user-name", "user_name", "you", "your-name", "your_name", "yourname",
+    "yourusername", "your-username", "public", "default", "all users", "<user>", "<username>",
+    "<you>", "$user", "${user}", "%username%", "$env:username",
+})
+
+
+def _user_is_placeholder(user: str) -> bool:
+    return user.strip().lower() in _PLACEHOLDER_USERS
+
+
+# A value that is a TEMPLATE or a REFERENCE, not a literal: ${X}, {{x}}, {x}, <your-token>, %X%,
+# $X / $env:X (an environment variable -- upper-case by convention, so $ecretPass still holds).
+_KV_TEMPLATE = re.compile(r"^(?:\$\{[^}\s]*\}|\{\{[^}]*\}\}|\{[A-Za-z_][\w.\-]*\}|<[^<>\s][^<>]*>"
+                          r"|%[A-Za-z_]\w*%|\$(?:env:)?[A-Z_][A-Z0-9_]*|\$env:[A-Za-z_]\w*)$")
+# A value that is MASKED or a stand-in: ********, xxxxxx, ••••••, <redacted>, REDACTED, changeme ...
+_KV_MASKED = re.compile(r"(?i)^(?:[*x\u2022.\-_#]+|\[?redacted\]?|<redacted>|changeme|change-me|placeholder"
+                        r"|none|null|nil|true|false|undefined)$")
+# Code: a call, a subscript, or an attribute of a well-known configuration namespace.
+_KV_CALL = re.compile(r"^[A-Za-z_][\w.]*\s*[(\[]")
+_KV_NAMESPACE = re.compile(r"(?i)^(?:self|this|cls|os|env|environ|process|config|cfg|conf|settings|secrets"
+                           r"|ctx|context|args|opts|options|params|request|req|vault|app|creds|credentials"
+                           r"|st|props|state|data)\.[A-Za-z_]")
+# A bare identifier with an underscore (access_token, API_KEY) is a variable or constant reference.
+# Known gap, documented: an UNQUOTED literal password that contains an underscore passes too.
+_KV_IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]*$")
+
+
+def _keyvalue_is_credential(m: re.Match) -> bool:
+    """True if a KEYVALUE match carries a credential-like LITERAL. Literal values hold; masked values,
+    templates, references and code do not. Replaces rc2's single regex, which let a dotted literal
+    (password=Summer2024.Pass, read as an attribute) and a $-led one (password=$ecretPass) through."""
+    key = m.group("key").lower()
+    raw = m.group("val")
+    quoted = raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2
+    val = raw[1:-1] if quoted else raw
+    val = val.strip()
+    if len(val) < 6 or val.startswith("__BIFROST_"):
+        return False
+    if _KV_TEMPLATE.match(val) or _KV_MASKED.match(val):
+        return False
+    if key == "pwd" and re.match(r"^(?:[/~]|[A-Za-z]:[\\/])", val):
+        return False          # `pwd: /var/www` -- a shell's working directory, not a password
+    if not quoted:
+        if _KV_CALL.match(val) or _KV_NAMESPACE.match(val) or _KV_IDENTIFIER.match(val):
+            return False      # code: useToken(), os.environ["PW"], cfg.secret, access_token, API_KEY
+    return True
+
+
+# kind -> predicate(match) -> True if the match IS private material. Kinds without one always count.
+_MATCH_IS_PRIVATE = {
+    "KEYVALUE": _keyvalue_is_credential,
+    "EMAIL": lambda m: not _EXAMPLE_DOMAIN.search(m.group("domain")),
+    "NIXPATH": lambda m: not _user_is_placeholder(m.group("user")),
+    "WINPATH": lambda m: not _user_is_placeholder(m.group("user")),
 }
 
 
 def _hold_patterns() -> list[tuple[str, re.Pattern]]:
-    return [(k, _HOLD_OVERRIDES.get(k, rx)) for k, rx in list(_BASE_PATTERNS) + _EXTRA_PATTERNS]
+    seen, out = set(), []
+    for k, rx in list(_BASE_PATTERNS) + _EXTRA_PATTERNS:
+        if k in _HOLD_OVERRIDES:
+            if k in seen:
+                continue          # one override pattern replaces every base/extra entry of its kind
+            seen.add(k)
+            rx = _HOLD_OVERRIDES[k]
+        out.append((k, rx))
+    return out
+
+
+def _kind_present(kind: str, rx: re.Pattern, text: str) -> bool:
+    check = _MATCH_IS_PRIVATE.get(kind)
+    if check is None:
+        return rx.search(text) is not None
+    return any(check(m) for m in rx.finditer(text))
 
 
 def filter_enabled() -> bool:
@@ -158,15 +240,21 @@ def _texts(messages) -> list[str]:
     return out
 
 
-def private_kinds(messages) -> list[str]:
-    """Sorted list of the private-material kinds present in `messages` (empty = may egress)."""
+def private_kinds(messages, tools=None) -> list[str]:
+    """Sorted list of the private-material kinds present in `messages` (empty = may egress).
+
+    `tools` (the request's tool definitions) is scanned too, v1.1-rc3 (review 2): a cloud tier
+    receives the tool schemas with the messages, and a description can name a path or a host."""
     try:
         found = set()
         pats = _hold_patterns()
         terms = _terms_pattern()
-        for text in _texts(messages):
+        texts = _texts(messages)
+        if tools is not None:
+            _strings(tools, texts)
+        for text in texts:
             for kind, rx in pats:
-                if kind not in found and rx.search(text):
+                if kind not in found and _kind_present(kind, rx, text):
                     found.add(kind)
             if terms is not None and "TERM" not in found and terms.search(text):
                 found.add("TERM")
@@ -175,7 +263,7 @@ def private_kinds(messages) -> list[str]:
         return ["SCAN_ERROR"]
 
 
-def egress_decision(messages, source: str, egress_header: str | None) -> str | None:
+def egress_decision(messages, source: str, egress_header: str | None, tools=None) -> str | None:
     """None = cloud tiers may stay in the cascade. Otherwise the hold reason:
       'directed:local'           the caller sent X-Bifrost-Egress: local
       'privacy:<KIND>,<KIND>'    the filter found private material
@@ -184,5 +272,5 @@ def egress_decision(messages, source: str, egress_header: str | None) -> str | N
         return "directed:local"
     if not filter_enabled() or (source or "").strip().lower() in exempt_sources():
         return None
-    kinds = private_kinds(messages)
+    kinds = private_kinds(messages, tools)
     return ("privacy:" + ",".join(kinds)) if kinds else None

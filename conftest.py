@@ -51,6 +51,14 @@ from shared.netguard import install as _install_netguard  # noqa: E402
 
 _install_netguard()
 
+# v1.1-rc3 (review 2): telemetry written DURING TESTS goes to a throwaway directory. The default
+# (BIFROST_TELEMETRY_DIR unset) is ./evals, so every run appended rows to the TRACKED file
+# evals/execution_traces.jsonl and left the checkout dirty. A value the caller set is respected.
+if not os.environ.get("BIFROST_TELEMETRY_DIR"):
+    import tempfile as _tempfile  # noqa: E402
+
+    os.environ["BIFROST_TELEMETRY_DIR"] = _tempfile.mkdtemp(prefix="rameau-test-telemetry-")
+
 
 # ---------------------------------------------------------------------------
 # fastmcp is NOT pinned in requirements.txt, deliberately: it cannot co-install with the core

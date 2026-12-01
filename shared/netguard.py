@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Test-time guard: refuse connections to a LOCAL ollama port, so an unstubbed backend call fails
-loudly instead of quietly loading a model on the developer's machine.
+"""Test-time guard: refuse connections to a LOCAL service, so an unstubbed backend call fails
+loudly instead of quietly reaching something real on the developer's machine or network.
 
 WHY. The suite is meant to be network-free -- every backend is a recorder or a MockTransport. A
 test that stubs the dispatcher but not a strategy's own backend call (the TWO_PASS draft calls
@@ -8,37 +8,82 @@ the ollama helper directly) passes ANYWAY on a machine with no ollama, because t
 the code falls back. On a machine that DOES run ollama the same call succeeds: it loads a model,
 evicts whatever was resident, and the test still passes. Measured: one such test swapped a 7B
 coder model into a developer's ollama seven times in one afternoon, and nothing in the test
-output said so. A loopback connection to the ollama port range is therefore never legitimate in
-this suite; this makes it an error.
+output said so.
+
+WHAT IS REFUSED (v1.1-rc3, review 2 SF7 -- rc2 covered loopback ports 11434-11438 only):
+  * a loopback address (127.0.0.0/8, ::1, ::ffff:127.0.0.1, localhost, 0.0.0.0) on any port below
+    32768 -- every service a router config names lives there (ollama 11434-11438, llama-server
+    8003, n8n 5678, the KB 8091, ...). Ports at or above 32768 are the OS's EPHEMERAL range, which
+    is what asyncio's own self-pipe (socket.socketpair on Windows) and any test server bound to
+    port 0 use, so they stay allowed.
+  * a private, carrier-grade-NAT, link-local or unique-local address, and this machine's own
+    host name and addresses, on ANY port -- a LAN service is never a legitimate test target.
+Anything else (public names, `*.invalid`, which never resolve) is left alone.
 
 Covered: socket.connect / connect_ex (every sync client), socket.getaddrinfo (host names, which
 every async client resolves first), and the asyncio event loops' sock_connect (async clients given
 a literal IP skip getaddrinfo, and the Windows proactor loop does not call socket.connect).
 
 install() is idempotent. The root conftest.py installs it for the in-process suite; tests that
-run code in a SUBPROCESS must install it there too (see services/router/tests).
+run code in a SUBPROCESS must install it there too (see services/router/tests and
+harness/router/tests/test_logging_config.py).
 """
 import asyncio
+import ipaddress
 import socket
 
-PORTS = range(11434, 11439)
-HOSTS = {"localhost", "127.0.0.1", "::1", "0.0.0.0", "ip6-localhost"}
+EPHEMERAL_FLOOR = 32768
+LOCAL_NAMES = {"localhost", "ip6-localhost", "ip6-loopback", "0.0.0.0", "::"}
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")  # rameau-scan: allow cgnat-literal -- the range the guard refuses
+_OWN: set = set()          # this machine's host name(s) and addresses, filled by install()
 
 
-class LocalOllamaRefused(ConnectionRefusedError):
+class LocalServiceRefused(ConnectionRefusedError):
     pass
+
+
+LocalOllamaRefused = LocalServiceRefused   # rc2 name, kept for existing tests
+
+
+def _classify(host: str):
+    """'loopback' | 'lan' | None for a host string (a literal address or a name)."""
+    h = str(host or "").strip().strip("[]").lower()
+    if not h:
+        return None
+    if "%" in h:
+        h = h.split("%", 1)[0]            # IPv6 scope id
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        if h in LOCAL_NAMES:
+            return "loopback"
+        if h in _OWN or h.endswith((".local", ".lan", ".internal", ".home.arpa")):
+            return "lan"
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback or ip.is_unspecified:
+        return "loopback"
+    if str(ip) in _OWN:
+        return "lan"
+    if ip.is_private or ip.is_link_local or (isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT):
+        return "lan"
+    return None
 
 
 def _check(host, port):
     try:
-        port = int(port)
+        port = int(port) if port is not None else None
     except (TypeError, ValueError):
+        port = None
+    kind = _classify(host)
+    if kind is None:
         return
-    h = str(host or "").strip("[]").lower()
-    if port in PORTS and (h in HOSTS or h.startswith("127.")):
-        raise LocalOllamaRefused(
-            "netguard: test tried to connect to %s:%d (a local ollama port). Stub the backend call "
-            "or point the tier at http://ollama.invalid:%d." % (h, port, port))
+    if kind == "loopback" and (port is None or port == 0 or port >= EPHEMERAL_FLOOR):
+        return
+    raise LocalServiceRefused(
+        "netguard: test tried to connect to %s:%s (a %s service). Stub the backend call or point "
+        "the tier at an http://<name>.invalid address." % (host, port, kind))
 
 
 def _addr(address):
@@ -46,9 +91,30 @@ def _addr(address):
         _check(address[0], address[1])
 
 
+def _own_addresses() -> set:
+    own = set()
+    try:
+        name = socket.gethostname()
+        own.add(name.lower())
+        fqdn = socket.getfqdn(name)
+        if fqdn:
+            own.add(fqdn.lower())
+        for info in socket.getaddrinfo(name, None):
+            addr = info[4][0]
+            try:
+                if not ipaddress.ip_address(addr.split("%", 1)[0]).is_loopback:
+                    own.add(addr.split("%", 1)[0].lower())
+            except ValueError:
+                pass
+    except OSError:
+        pass
+    return own
+
+
 def install():
     if getattr(socket, "_rameau_netguard", False):
         return
+    _OWN.update(_own_addresses())        # read BEFORE patching getaddrinfo
     _connect, _connect_ex, _gai = socket.socket.connect, socket.socket.connect_ex, socket.getaddrinfo
 
     def connect(self, address):

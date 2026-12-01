@@ -201,16 +201,36 @@ for name, fn in {
             chain.append(x)
             x = x.__cause__ or x.__context__
         res[name] = "netguard" if any("netguard" in repr(c) for c in chain) else type(e).__name__
-other = {}
-try:
-    socket.getaddrinfo("localhost", 8080)
-    other["8080"] = "allowed"
-except Exception as e:
-    other["8080"] = type(e).__name__
-print(json.dumps({"res": res, "other": other}))
+def probe(host, port):
+    try:
+        socket.getaddrinfo(host, port)
+        return "allowed"
+    except Exception as e:
+        return "netguard" if "netguard" in repr(e) else type(e).__name__
+# v1.1-rc3 (review 2, SF7): every local service a config names, the v4-mapped loopback form, this
+# machine's own name, and LAN / CGNAT / unique-local addresses on any port are refused ...
+refused = {
+    "llama_server_8003": probe("127.0.0.1", 8003),
+    "n8n_5678": probe("localhost", 5678),
+    "kb_8091": probe("127.0.0.1", 8091),
+    "mapped_v4": probe("::ffff:127.0.0.1", 8091),
+    "own_hostname": probe(socket.gethostname(), 80),
+    "lan_rfc1918": probe("192.168.7.20", 80),   # rameau-scan: allow -- test fixture: the guard must refuse this shape
+    "lan_cgnat": probe("100.101.2.3", 443),     # rameau-scan: allow -- test fixture: the guard must refuse this shape
+    "lan_ula": probe("fd12::1", 80),
+}
+# ... while the OS's ephemeral loopback range (asyncio's self-pipe, a test server on port 0) and
+# names that are not local stay untouched -- `.invalid` fails in the resolver, not in the guard.
+allowed = {
+    "ephemeral_loopback": probe("127.0.0.1", 50123),
+    "invalid_name": probe("ollama.invalid", 11434),
+}
+print(json.dumps({"res": res, "refused": refused, "allowed": allowed}))
 ''')
     assert out["res"] == {"socket": "netguard", "httpx_localhost": "netguard", "httpx_async_ip": "netguard"}, out
-    assert out["other"] == {"8080": "allowed"}                 # specificity: only the ollama ports
+    assert set(out["refused"].values()) == {"netguard"}, out["refused"]
+    assert out["allowed"]["ephemeral_loopback"] == "allowed", out
+    assert out["allowed"]["invalid_name"] not in ("netguard", "allowed"), out   # resolver error, not the guard
 
 
 # ---- think control --------------------------------------------------------------------------------

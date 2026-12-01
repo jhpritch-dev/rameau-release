@@ -37,7 +37,8 @@ answers a different question -- not "does this look private" but "is this one of
 private values" -- and no marker can make that answer acceptable.
 
 List format: one entry per line; '#' comment lines and blank lines ignored; a plain line is
-a case-insensitive literal; a line starting 're:' is a Python regular expression. A line
+a case-insensitive literal; a line starting 're:' is a Python regular expression, applied AS
+WRITTEN -- case-SENSITIVE unless it carries its own (?i) flag (v1.1-rc3, review 2). A line
 prefixed 'warn:' (before any 're:') is a WARN entry: counted over the working tree and
 reported, never failing -- for names an earlier release already published, which history
 can no longer be made clean of. WARN entries are not applied to --history.
