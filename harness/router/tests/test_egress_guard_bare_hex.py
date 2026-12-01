@@ -1,4 +1,7 @@
-"""The cloud-egress gate must redact bare high-entropy hex, and must NOT redact git SHA-1.
+"""The cloud-egress gate must redact LABELLED high-entropy hex, and must NOT redact git SHA-1.
+
+v1.1.0-rc6 (review 5, S1): hex now counts only with a credential word before it on the line (key, token,
+secret, ...). A bare digest -- sha256sum output, a docker image id -- passes; test_bare_digest_is_not_masked.
 
 Written 2026-10-06 alongside the HEXSECRET port. Before this file, ZERO of the 113 test files in
 this repo named sanitize_messages_secrets -- the outbound credential gate had no coverage at all.
@@ -96,14 +99,14 @@ def test_zero_hex_masks_nothing():
 
 def test_many_distinct_hex_values_are_all_masked():
     a, b, c = "1" * 64, "2" * 64, "3" * 50
-    out, n, _ = gate("%s then %s then %s" % (a, b, c))
+    out, n, _ = gate("token %s then secret %s then key %s" % (a, b, c))
     for v in (a, b, c):
         assert v not in out
     assert n >= 3
 
 
 def test_repeated_identical_secret_reuses_one_placeholder():
-    out, _, mapping = gate("%s and again %s" % (HEX_64, HEX_64))
+    out, _, mapping = gate("token %s and again token %s" % (HEX_64, HEX_64))
     assert HEX_64 not in out
     assert sum(1 for v in mapping.values() if v == HEX_64) == 1
 
@@ -121,6 +124,14 @@ def test_bearer_still_masked():
     out, n, _ = gate("Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456")  # rameau-scan: allow -- synthetic bearer fixture: the egress guard must detect it
     assert "abcdefghijklmnopqrstuvwxyz123456" not in out
     assert n >= 1
+
+
+def test_bare_digest_is_not_masked():
+    """rc6: with no credential word before it, a long hex run is a digest, not a key."""
+    for text in ("%s  ubuntu.iso" % HEX_64, "Digest: sha256:%s" % HEX_64, "image id %s" % HEX_64,
+                 "checksum=%s" % HEX_48):
+        out, n, _ = gate(text)
+        assert out == text and n == 0, text
 
 
 def test_ordinary_short_hex_is_untouched():

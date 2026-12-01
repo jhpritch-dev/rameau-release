@@ -250,7 +250,7 @@ def test_known_misses_are_what_the_readme_says():
 @pytest.mark.parametrize("value,expect", [
     ("local", "directed:local"), ("Local", "directed:local"), (" LOCAL ", "directed:local"),
     ("local, cloud", "directed:local"), ("local-only", "directed:local"), ("lcoal", "directed:local"),
-    ("cloud", None), ("CLOUD", None), ("", None), (None, None),
+    ("cloud", None), ("CLOUD", None), ("", "directed:local"), (None, None),   # rc6: present-but-empty holds
 ])
 def test_directive_fails_closed(value, expect):
     assert pf.egress_decision([{"role": "user", "content": CLEAN}], "", value) == expect

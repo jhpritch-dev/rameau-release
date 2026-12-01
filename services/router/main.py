@@ -285,10 +285,16 @@ async def dispatch_to_tier(
 
 
 def extract_user_prompt(messages: list[dict]) -> str:
-    """Extract the last user message for classification."""
+    """Extract the last user message for classification. Content given as a list of parts (the
+    OpenAI multimodal form) is read as its text parts joined -- before v1.1.0-rc6 a list reached
+    `user_prompt.startswith("/")` and every such request was a 500."""
     for msg in reversed(messages):
-        if msg.get("role") == "user":
-            return msg.get("content", "")
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            content = msg.get("content", "")
+            if isinstance(content, list):
+                return " ".join(p.get("text", "") for p in content
+                                if isinstance(p, dict) and isinstance(p.get("text"), str))
+            return content if isinstance(content, str) else ""
     return ""
 
 

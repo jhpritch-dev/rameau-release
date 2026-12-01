@@ -123,13 +123,15 @@ _PATTERNS_REST: list[tuple[str, re.Pattern]] = [
     # SHA-1 is not a secret, and the earlier fix that spared commit hashes by raising
     # the floor to {65,} also stopped redacting every 40-64 char secret. Excluding 40
     # keeps hashes readable and redacts everything from 41 up.
-    ("HEXSECRET", re.compile(r"\b(?![A-Fa-f0-9]{40}\b)[A-Fa-f0-9]{40,}\b")),
 ]
 
 # Entries are (KIND, pattern, group, predicate): the mask replaces `group` (None = the whole match) when
 # `predicate(match)` is true (None = always). The credential shapes first, most specific first.
+# rc6 (review 5, S1): HEXSECRET comes from egress_shapes with its predicate (a credential word before it),
+# and stays LAST -- the least specific shape.
 _PATTERNS: list[tuple[str, re.Pattern, str | None, object]] = (
-    list(egress_shapes.CREDENTIAL_SHAPES) + [(k, rx, None, None) for k, rx in _PATTERNS_REST])
+    list(egress_shapes.CREDENTIAL_SHAPES) + [(k, rx, None, None) for k, rx in _PATTERNS_REST]
+    + [("HEXSECRET", egress_shapes.HEXSECRET, None, egress_shapes.hex_is_credential)])
 
 _PLACEHOLDER = re.compile(r"__BIFROST_[A-Z]+_\d+__")
 
@@ -218,12 +220,23 @@ class EgressLeakRefused(RuntimeError):
                          % ",".join(self.kinds))
 
 
+# v1.1.0-rc6 (review 5, B1): the deepest nesting either walker below will read. A payload nested deeper
+# is REFUSED (SCAN_ERROR) -- before rc6 both walkers returned the deep value untouched and unread, so a
+# credential nested ~30 levels into tool arguments reached a cloud tier under every documented override.
+# The refusal does not depend on BIFROST_EGRESS_LEAK_ENFORCE: a value that cannot be read cannot be masked.
+MAX_WALK_DEPTH = 32
+
+
+def _too_deep():
+    return EgressLeakRefused(["SCAN_ERROR"])
+
+
 def _mask_value(value, san, depth=0):
     """Return `value` with every string inside it masked by `san` (dict KEYS are left alone: a key that is
     itself a credential is caught by the leak check, which then refuses). Returns the SAME object when
-    nothing changed, so callers can tell."""
-    if depth > 32:
-        return value
+    nothing changed, so callers can tell. Raises EgressLeakRefused(["SCAN_ERROR"]) past MAX_WALK_DEPTH."""
+    if depth > MAX_WALK_DEPTH:
+        raise _too_deep()
     if isinstance(value, str):
         return san(value)
     if isinstance(value, dict):
@@ -233,9 +246,11 @@ def _mask_value(value, san, depth=0):
             changed = changed or (nv is not v)
             out[k] = nv
         return out if changed else value
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         out = [_mask_value(v, san, depth + 1) for v in value]
-        return out if any(a is not b for a, b in zip(out, value)) else value
+        if not any(a is not b for a, b in zip(out, value)):
+            return value
+        return tuple(out) if isinstance(value, tuple) else out
     return value
 
 
@@ -362,8 +377,11 @@ def outbound_leak_report(messages: list[dict], mapping: dict[str, str], tools=No
 
 
 def _collect_strings(value, out: list[str], depth: int = 0) -> None:
-    """Every string in a JSON-like value, dict keys included (the leak check reads what the mask skips)."""
-    if depth > 32 or value is None:
+    """Every string in a JSON-like value, dict keys included (the leak check reads what the mask skips).
+    Raises EgressLeakRefused(["SCAN_ERROR"]) past MAX_WALK_DEPTH (rc6, review 5, B1) -- never skips."""
+    if depth > MAX_WALK_DEPTH:
+        raise _too_deep()
+    if value is None:
         return
     if isinstance(value, str):
         out.append(value)

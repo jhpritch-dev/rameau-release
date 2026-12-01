@@ -37,6 +37,9 @@ SECRET = re.compile(
     r"|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"         # Stripe secret / restricted
     r"|xox[abprs]-[A-Za-z0-9\-]{10,}"                    # Slack
     r"|(?:AKIA|ASIA)[0-9A-Z]{16}"                        # AWS access key id
+    r"|sk-or-v1-[A-Fa-f0-9]{32,}"                        # OpenRouter (rc6)
+    r"|npm_[A-Za-z0-9]{30,}"                             # npm access token (rc6)
+    r"|ya29\.[A-Za-z0-9_\-]{20,}"                        # Google OAuth access token (rc6)
     r")" + _TOKEN_END)
 
 # `Authorization: Basic|Bearer|Token <credential>` -- a pasted request header.
@@ -66,9 +69,10 @@ JWT = re.compile(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z
 # credentials -- and a counter (max_token, token_limit) is never one.
 # Separators: `=`, `:`, and `=>` (PHP / Ruby hashes: 'password' => '...').
 KEYVALUE = re.compile(
-    r"(?<![A-Za-z0-9_.\-])(?P<key>[A-Za-z0-9][A-Za-z0-9_.\-]*)"
-    r"[\"']?\s*(?P<sep>=>|[:=])\s*"
-    r"(?P<val>\"[^\"\r\n]*\"|'[^'\r\n]*'|\$\{[^}\r\n]*\}|\{\{[^}\r\n]*\}\}|\{[^{}\s]*\}|[^\s\"',;)\]}]+)")
+    r"(?<![A-Za-z0-9_.\-])(?<!\$\{)(?P<key>[A-Za-z0-9][A-Za-z0-9_.\-]*)"
+    r"\\?[\"']?\s*(?P<sep>=>|[:=])\s*"
+    r"(?P<val>\\\"[^\"\r\n]*?\\\"|\"[^\"\r\n]*\"|'[^'\r\n]*'|\$\{\{[^}\r\n]*\}\}|\$\{[^}\r\n]*\}|\{\{[^}\r\n]*\}\}"
+    r"|\{[^{}\s]*\}|[^\s\"',;)\]}]+)")
 # A command-line flag: `mysql --password X`, `--token=X`, `--api-key "X"`. Never a short flag (-p is too
 # ambiguous to read as a credential).
 CLIFLAG = re.compile(
@@ -111,23 +115,34 @@ def _key_is_credential(key: str) -> bool:
 
 # A value that is a TEMPLATE or a REFERENCE, not a literal: ${X}, {{x}}, {x}, <your-token>, %X%,
 # $X / $env:X (an environment variable -- upper-case by convention, so $ecretPass still counts).
-_KV_TEMPLATE = re.compile(r"^(?:\$\{[^}\s]*\}|\{\{[^}]*\}\}|\{[A-Za-z_][\w.\-]*\}|<[^<>\s][^<>]*>"
-                          r"|%[A-Za-z_]\w*%|\$(?:env:)?[A-Z_][A-Z0-9_]*|\$env:[A-Za-z_]\w*)$")
+_KV_TEMPLATE = re.compile(r"^(?:\$\{\{[^}]*\}\}|\$\{[^}]*\}|\{\{[^}]*\}\}|\{[A-Za-z_][\w.\-]*\}|<[^<>\s][^<>]*>"
+                          r"|%[A-Za-z_]\w*%|\$(?:env:)?[A-Z_][A-Z0-9_]*|\$env:[A-Za-z_]\w*"
+                          r"|\$\d+|:[a-z_]\w*|@[a-z_]\w*)$")      # rc6: SQL placeholders $1, :name, @name
 # A value that is MASKED or a stand-in: ********, xxxxxx, <redacted>, changeme, the words people type as a
 # placeholder (password=password, token=example), and the schema words of a form or a config reference
 # (Password: required, secrets: inherit).
 _KV_MASKED = re.compile(r"(?i)^(?:[*x•….\-_#]+|\[?redacted\]?|<redacted>|changeme|change-me|placeholder"
-                        r"|none|null|nil|true|false|undefined|password|passwd|secret|token|example|dummy"
+                        r"|none|null|nil|true|false|undefined|password|passwd|pass|secret|token|example|dummy"
                         r"|sample|notasecret|not-a-secret|required|optional|string|str|text|hidden|yes|no|ok"
                         r"|n/a|na|tbd|todo|inherit|empty|blank|unset|auto|default|any|bool|boolean|int|integer"
                         r"|number|object"
                         r"|(?:your|my)[-_]?(?:own[-_]?)?(?:password|passwd|pass|secret|token|api[-_]?key|key"
                         r"|pw|pwd)(?:[-_]?here)?|your[-_ ].+)$")
 # Code: a call, a subscript, or an attribute of a well-known configuration namespace.
-_KV_CALL = re.compile(r"^[A-Za-z_][\w.]*\s*[(\[]")
+_KV_CALL = re.compile(r"^[A-Za-z_][\w.:]*\s*[(\[]")       # rc6: Rust/C++ paths (env::var(...))
 _KV_NAMESPACE = re.compile(r"(?i)^(?:self|this|cls|os|env|environ|process|config|cfg|conf|settings|secrets"
                            r"|ctx|context|args|opts|options|params|request|req|vault|app|creds|credentials"
                            r"|st|props|state|data)\.[A-Za-z_]")
+# rc6 (review 5, S1): a value that is CODE, not a literal -- a member access on a lower-case identifier
+# (response.token, data.accessToken, import.meta.env.VITE_API_KEY, process.env.TOKEN, r.Header), an
+# expression keyword (await getToken(), new Token(), yield x), a shell substitution ($(openssl rand -hex 16),
+# `cmd`), or a value followed on the line by a call, subscript, attribute or concatenation
+# ('Bearer ' + t, getToken (), x[0]). A literal password with a dot whose first part is capitalised or
+# carries a digit (Summer2024.Pass, hunter2.x) is still a literal.
+_KV_MEMBER = re.compile(r"^[a-z_$][A-Za-z_$]*(?:\.[A-Za-z_$][\w$]*)+$")
+_KV_KEYWORDS = frozenset({"await", "new", "yield", "typeof", "async", "lambda", "function", "fn", "func", "not",
+                          "await!", "go", "defer", "return", "import", "require", "readonly", "static"})
+_KV_EXPR_AFTER = re.compile(r"^\s*(?:\(|\[|\.[A-Za-z_$]|\+|\?\.|\?\?)")
 # A bare identifier with an underscore (access_token, API_KEY) is a variable or constant reference.
 # Known miss, documented: an UNQUOTED literal password that is shaped like one (my_pass_1) passes.
 _KV_IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]*$")
@@ -136,11 +151,16 @@ _KV_IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]*$")
 _KV_LINE_END = re.compile(r"^[ \t]*(?:$|[,;}\])]|#|//)")
 
 
-def _literal_is_credential(key: str, val: str, quoted: bool) -> bool:
+_KV_PREFIXED_MASK = re.compile(r"^(?:[A-Za-z0-9]{1,8}[-_]){1,3}(?:[xX*\u2022.]{4,}|\.{3}|\u2026)$")
+
+
+def _literal_is_credential(key: str, val: str, quoted) -> bool:
     if len(val) < 2 or val.startswith(("__BIFROST_", "=")):
         return False
-    if _KV_TEMPLATE.match(val) or _KV_MASKED.match(val):
-        return False
+    if _KV_TEMPLATE.match(val) or _KV_MASKED.match(val) or _KV_PREFIXED_MASK.match(val):
+        return False          # sk-xxxxxxxx: a provider prefix over a masked run is a placeholder (rc6)
+    if quoted != "'" and val.startswith(("$(", "`")):
+        return False          # "$(cat /run/secrets/x)": a shell substitution, also inside double quotes (rc6)
     words = _key_words(key)
     if words and words[-1] == "pwd" and re.match(r"^(?:[/~]|[A-Za-z]:[\\/])", val):
         return False          # `pwd: /var/www` -- a shell's working directory, not a password
@@ -148,6 +168,8 @@ def _literal_is_credential(key: str, val: str, quoted: bool) -> bool:
             "password", "passwd", "passphrase", "pwd", "pass") or (words and words[-1].endswith("password"))):
         return False          # token=42 is a count; password=1234 is a PIN
     if not quoted:
+        if val.startswith(("$(", "`")) or val.lower() in _KV_KEYWORDS or _KV_MEMBER.match(val):
+            return False      # code: await x, $(cmd), response.token, import.meta.env.X (rc6, review 5)
         if _KV_CALL.match(val) or _KV_NAMESPACE.match(val) or _KV_IDENTIFIER.match(val):
             return False      # code: useToken(), os.environ["PW"], cfg.secret, access_token, API_KEY
         if val.startswith("{") and ('"' in val or ":" in val):
@@ -164,18 +186,22 @@ def keyvalue_is_credential(m: re.Match) -> bool:
     if not _key_is_credential(key):
         return False
     raw = m.group("val")
-    quoted = raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2
+    if raw.startswith('\\"') and raw.endswith('\\"') and len(raw) >= 4:
+        raw = raw[1:-2] + '"'   # JSON-escaped, pasted inside another string: {\"password\": \"...\"} (rc6)
+    quoted = raw[:1] if (raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2) else ""
     val = (raw[1:-1] if quoted else raw).strip()
+    rest = m.string[m.end():].split("\n", 1)[0]
     if not quoted and m.group("sep") == ":":
-        rest = m.string[m.end():].split("\n", 1)[0]
         if not _KV_LINE_END.match(rest):
             return False
+    if _KV_EXPR_AFTER.match(rest):
+        return False          # 'Bearer ' + t, getToken (), x[0], a.b -- an expression, not a literal (rc6)
     return _literal_is_credential(key, val, quoted)
 
 
 def cliflag_is_credential(m: re.Match) -> bool:
     raw = m.group("val")
-    quoted = raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2
+    quoted = raw[:1] if (raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2) else ""
     val = (raw[1:-1] if quoted else raw).strip()
     if val.startswith("-"):
         return False          # the next flag, not a value
@@ -190,9 +216,31 @@ PASSPHRASE = re.compile(r"(?i)(?<![A-Za-z0-9_.\-])(?P<key>[A-Za-z0-9_.\-]*?passp
 
 def passphrase_is_credential(m: re.Match) -> bool:
     raw = m.group("val").strip().rstrip(",;")
-    quoted = raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2
+    quoted = raw[:1] if (raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2) else ""
     val = (raw[1:-1] if quoted else raw).strip()
     return _literal_is_credential(m.group("key"), val, True)
+
+
+# ---- bare hex -------------------------------------------------------------------------------------
+# rc6 (review 5, S1): a hex run of 32+ characters is a credential only when a CREDENTIAL WORD sits before it
+# on the same line (api key, token, secret, password, auth, bearer, signature, hmac, private key...). A bare
+# digest -- a sha256sum line, `Digest: ...`, a docker image id, a git SHA, an MD5, a dash-less UUID -- names
+# nothing and passes. Before rc6 any bare run of 41+ hex held, which made the default mode refuse ordinary
+# checksums. Shared by the hold (privacy_filter) and the mask (egress_guard), which keeps it LAST.
+HEXSECRET = re.compile(r"(?<![A-Za-z0-9_\-])[A-Fa-f0-9]{32,}(?![A-Za-z0-9_\-])")
+_HEX_CONTEXT = re.compile(r"(?i)(?:api[\s_.\-]?key|access[\s_.\-]?key|secret|token|passw(?:or)?d|passphrase"
+                          r"|\bpwd\b|credential|bearer|authorization|\bauth\b|signature|\bhmac\b"
+                          r"|private[\s_.\-]?key|\bapikey\b|\bkey\b)")
+_HEX_DIGEST_LABEL = re.compile(r"(?i)(?:sha\d*|md5|digest|checksum|hash|blake2[bs]?|crc32)\s*[:=@]?\s*$")
+
+
+def hex_is_credential(m: re.Match) -> bool:
+    s = m.string
+    line_start = s.rfind("\n", 0, m.start()) + 1
+    before = s[max(line_start, m.start() - 64):m.start()]
+    if _HEX_DIGEST_LABEL.search(before):
+        return False          # sha256:..., md5 ..., checksum=...
+    return _HEX_CONTEXT.search(before) is not None
 
 
 def _dburl_is_credential(m: re.Match) -> bool:

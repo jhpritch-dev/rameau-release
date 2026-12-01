@@ -471,8 +471,9 @@ answer is **503** with `error.code` **`EGRESS_HOLD_NO_LOCAL_TIER`** -- the same 
 A caller can force the same hold with the header `X-Bifrost-Egress: local`. **Any value other than
 exactly `cloud`** (case and surrounding spaces ignored) is read as `local` -- `Local`,
 `local, cloud`, `local-only` or a typo all hold, so a directive the router cannot read fails closed.
-The router reads **every** `X-Bifrost-Egress` field of a request: sent twice, the header is
-`cloud` only if both fields say `cloud`, in either order.
+So does a header that is present but **empty**, or has an empty item (`X-Bifrost-Egress:` with no
+value, `,`, `cloud,`). The router reads **every** `X-Bifrost-Egress` field of a request: sent twice,
+the header is `cloud` only if both fields say `cloud`, in either order (a second, empty field holds).
 
 **The leak check (on by default).** Independently of the filter, the router refuses to send a
 cloud tier a payload that still carries a credential (the credential rows of the table below:
@@ -483,7 +484,9 @@ mask, it is any credential at all -- so an exempt source or `BIFROST_PRIVACY_FIL
 private context (paths, addresses, terms) out, never a key. A refused request is held like any
 other: served locally, or **503 `EGRESS_HOLD_NO_LOCAL_TIER`** with `hold: leak`. The check runs
 before routing and again at the dispatch point. `BIFROST_EGRESS_LEAK_ENFORCE=0` turns refusal
-back into a log line.
+back into a log line -- except for a payload nested more than 32 levels deep, which the mask and the
+check cannot read: that is refused as `SCAN_ERROR` whatever the setting (a value that cannot be read
+cannot be masked).
 
 #### Where the hold is tested
 
@@ -524,17 +527,21 @@ requests; they set their own headers.
 
 #### What the filter catches
 
-Each row has a test in `harness/router/tests/test_rc5_review4_fixes.py`,
-`test_rc4_review3_fixes.py`, `test_rc3_review2_fixes.py` or `test_privacy_filter_rc2.py`.
+Each row has a test in `harness/router/tests/test_rc6_review5_fixes.py`, `test_rc5_review4_fixes.py`,
+`test_rc4_review3_fixes.py`, `test_rc3_review2_fixes.py` or `test_privacy_filter_rc2.py`. The credential
+rows are also held to a **false-positive budget**: a corpus of 114 ordinary developer snippets
+(JavaScript, Python, Go, Rust, shell, GitHub Actions and Kubernetes YAML, Dockerfiles, SQL, logs, hashes,
+git output) must produce no hold and no mask change (`FALSE_POSITIVE_CORPUS` in
+`test_rc6_review5_fixes.py`).
 
 | kind | catches | does not hold (documentation stand-ins, code) |
 |---|---|---|
-| `SECRET` | provider keys: `sk-ant-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`, `sk-None-`, legacy `sk-`, `github_pat_`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `glpat-`, `AIza...`, `hf_...`, `sk_live_`/`sk_test_`/`rk_live_`, `xoxb-`/`xoxp-`/..., `AKIA`/`ASIA` key ids | |
-| `KEYVALUE` | an assignment (`=`, `:` or `=>`) to a key that ENDS in a credential word, with a literal value of two characters or more: `password`, `DB_PASSWORD`, `DB_PASS`, `MYSQL_PWD`, `POSTGRES_PASSWORD:`, `passphrase`, `client_secret`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `"api-key": "..."`; camelCase keys (`clientSecret`, `accessToken`, `dbPassword`, `apiToken`, `openaiApiKey`); glued keys (`PGPASSWORD`, `apikey`); PHP/Ruby `'password' => '...'`; a long command-line flag with its value (`--password X`, `--token=X`, `--api-key "X"`). Short values count: `password=admin`, `MYSQL_ROOT_PASSWORD=pw`, `password=1234` | `max_tokens=4096`, `max_token=4096`, `token_type: bearer`, `password_policy: ...`, `secret_name: ...`, `bypass=1`, prose (`password: my dog` -- with `:` and no quotes the value must be the whole rest of the line), form and schema words (`Password: required`, `secrets: inherit`), a short number for a non-password word (`token=42`), masked (`********`), placeholders (`password=password`, `changeme`, `your_password_here`), templates (`${X}`, `{{x}}`, `<your-token>`), references and code (`os.environ[...]`, `cfg.secret`, `useToken()`, `API_KEY`, `password == x`), `pwd: /var/www`; short flags (`-p`) |
+| `SECRET` | provider keys: `sk-ant-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`, `sk-None-`, legacy `sk-`, `github_pat_`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `glpat-`, `AIza...`, `hf_...`, `sk_live_`/`sk_test_`/`rk_live_`, `xoxb-`/`xoxp-`/..., `AKIA`/`ASIA` key ids, `sk-or-v1-`, `npm_`, Google `ya29.` access tokens | |
+| `KEYVALUE` | an assignment (`=`, `:` or `=>`) to a key that ENDS in a credential word, with a literal value of two characters or more: `password`, `DB_PASSWORD`, `DB_PASS`, `MYSQL_PWD`, `POSTGRES_PASSWORD:`, `passphrase`, `client_secret`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `"api-key": "..."`; camelCase keys (`clientSecret`, `accessToken`, `dbPassword`, `apiToken`, `openaiApiKey`); glued keys (`PGPASSWORD`, `apikey`); PHP/Ruby `'password' => '...'`; a long command-line flag with its value (`--password X`, `--token=X`, `--api-key "X"`); a JSON pair escaped inside another string (`{\"password\": \"...\"}`). Short values count: `password=admin`, `MYSQL_ROOT_PASSWORD=pw`, `password=1234` | `max_tokens=4096`, `max_token=4096`, `token_type: bearer`, `password_policy: ...`, `secret_name: ...`, `bypass=1`, prose (`password: my dog` -- with `:` and no quotes the value must be the whole rest of the line), form and schema words (`Password: required`, `secrets: inherit`), a short number for a non-password word (`token=42`), masked (`********`), placeholders (`password=password`, `changeme`, `your_password_here`), templates (`${X}`, `${ X }`, `${{ secrets.X }}`, `{{x}}`, `<your-token>`), references and code (`os.environ[...]`, `cfg.secret`, `useToken()`, `env::var(...)`, `API_KEY`, `password == x`, a member access such as `response.token` or `import.meta.env.X`, `await getToken()`, `new Token()`, a shell substitution `$(...)` or backticks (also inside double quotes), a placeholder behind a provider prefix (`sk-xxxxxxxx`), a concatenation `'Bearer ' + t`), SQL placeholders (`$1`, `:token`, `@token`), `${VAR:0:4}`, `pwd: /var/www`; short flags (`-p`) |
 | `AUTHHEADER`, `BEARER` | `Authorization: Basic|Bearer|Token ...`, a bare `Bearer <token>` | |
 | `PEM` | private key blocks: RSA, EC, OPENSSH, PKCS#8, encrypted, PGP | |
 | `DBURL` | a password in the user-info part of a connection URL (postgres, mysql, redis, ...) | a `${DB_PASSWORD}`-style template in that position |
-| `JWT`, `HEXSECRET` | a JSON Web Token; a bare hex run of 41+ characters | a 40-character git SHA, a `sha256:`-labelled digest |
+| `JWT`, `HEXSECRET` | a JSON Web Token; a hex run of 32+ characters with a credential word before it on the same line (`api key`, `key`, `token`, `secret`, `password`, `auth`, `bearer`, `signature`, `hmac`, `private key`) | a hex run with no credential word before it: `sha256sum` output, `Digest: ...`, an image id, a git SHA, an MD5, a UUID without dashes, a request id; a digest-labelled value (`sha256:`, `md5`, `checksum=`) |
 | `PRIVIP`, `CGNAT`, `PRIVIP6` | RFC 1918, link-local `169.254/16`, CGNAT `100.64/10`, IPv6 unique-local with a host part -- also inside a tag (`<host>ADDR</host>`), in angle brackets (`<ADDR>`), after a shell redirect (`>ADDR`) or an underscore (`host_ADDR`) | a four-part version pinned with `==`/`>=`/`~=`, bounded by `<` or `>` against a package name (`pkg<ADDR`, where ADDR is a four-part number), or written with a leading `v`; a bare IPv6 prefix with no host part |
 | `INTERNALHOST` | hosts on private DNS suffixes: `*.internal`, `*.local`, `*.lan`, `*.corp`, `*.intranet`, `*.home.arpa` -- including in a URL, as an `ssh`/`curl` target and in prose, whatever the first label (`app` or `config` followed by a private suffix) | code: the suffix word used as a call or in an attribute chain (Python's thread-local helper, an object attribute), and a dotted name starting with a common code name (`self`, `app`, `config`, `ctx`, ...) when it is assigned, called, subscripted, or is the right-hand side of an assignment or a call argument |
 | `WINPATH`, `NIXPATH`, `UNCPATH` | `C:\Users\<name>\...` (either slash, any case, and with doubled backslashes as pasted from JSON or a Python string), `/home/<name>`, `/Users/<name>`, `\\host\share` (also doubled) | placeholder users: `user`, `username`, `you`, `me`, `Public`, `Shared`; the default account of a CI runner or a stock cloud image (`runner`, `ubuntu`, `ec2-user`, `vagrant`, `circleci`, `travis`) |
@@ -546,9 +553,10 @@ Each row has a test in `harness/router/tests/test_rc5_review4_fixes.py`,
 `test_rc5_known_misses`): a home-relative path (`~/notes/...`), a path under `/root/`, a Windows
 path outside `\Users\` (`D:\Projects\...`) -- none of these names a person, and holding them
 would 503 ordinary shell questions; an unquoted literal shaped like an identifier
-(`DB_PASSWORD=my_pass_1`), which reads as code; a bare 32-character hex key with no label (an MD5
-or a UUID without dashes looks the same -- a labelled one, `api_key=...`, holds); a password in a
-connection URL that itself contains `/`; a short command-line flag (`mysql -p...`); and a
+(`DB_PASSWORD=my_pass_1`), which reads as code; a hex key with no credential word before it on its
+line (it looks exactly like a digest -- `api key <hex>` or `api_key=...` holds); a credential written
+with zero-width or full-width characters inside it; a password in a connection URL that itself
+contains `/`; a short command-line flag (`mysql -p...`); and a
 credential in a sentence with no assignment ("the password is hunter2"). Put such values in
 `BIFROST_PRIVACY_TERMS` if they matter to you. **Known false positives**: an address on a domain
 the filter cannot tell from a real one (`foo@bar.baz`), a four-part version written without an

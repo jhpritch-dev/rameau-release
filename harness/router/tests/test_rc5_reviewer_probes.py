@@ -75,15 +75,9 @@ def test_p6_exempt_source_local_directive_still_holds(matrix_rig, monkeypatch):
 # P7: /v1/messages with the secret ONLY in the top-level `system`
 def test_p7_messages_system_field(matrix_rig, monkeypatch):
     from fastapi.testclient import TestClient
-    sent = {}
-    real = main.dispatch_to_tier
-
-    async def rec(tier, messages, **kw):
-        sent.setdefault("msgs", []).append((tier.value, json.dumps(messages)))
-        return await real(tier, messages, **kw)
     c = TestClient(main.app, raise_server_exceptions=False)
     matrix_rig["called"].clear()
-    r = c.post("/v1/messages", headers={"X-Bifrost-Enrichment": "off", "X-Complexity-Hint": "COMPLEX"},
+    c.post("/v1/messages", headers={"X-Bifrost-Enrichment": "off", "X-Complexity-Hint": "COMPLEX"},
                json={"model": "bifrost-auto", "max_tokens": 32, "system": "use key " + SECRET,
                      "messages": [{"role": "user", "content": "Design a distributed consensus protocol"}]})
     assert _leak(matrix_rig) == [], matrix_rig["called"]
@@ -101,7 +95,8 @@ def test_p9_a2a_cloud_alias_cloud_directive(matrix_rig):
     assert _leak(matrix_rig) == [], matrix_rig["called"]
 
 
-# P10: A2A with a private value in a NON-text part: dropped by the handler (not sent), so fine either way
+# P10: A2A message/stream with a private prompt: held, so only LOCAL tiers are tried; in this rig every local
+# backend is down, so the inner cascade is exhausted and the A2A call fails (500). rc6: that one outcome.
 def test_p10_a2a_stream_method(matrix_rig):
     from fastapi.testclient import TestClient
     c = TestClient(main.app, raise_server_exceptions=False)
@@ -110,6 +105,8 @@ def test_p10_a2a_stream_method(matrix_rig):
            "params": {"message": {"role": "user", "parts": [{"kind": "text", "text": PRIVATE}]}}}
     r = c.post("/a2a/v1/", headers={"X-Bifrost-Enrichment": "off"}, json=rpc)
     _ = r.text
+    assert r.status_code == 500, r.status_code
+    assert matrix_rig["called"], "nothing was dispatched -- the test could not see a leak"
     assert _leak(matrix_rig) == [], matrix_rig["called"]
 
 

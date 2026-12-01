@@ -65,9 +65,9 @@ _INTERNAL_HOST = re.compile(r"(?i)(?<![A-Za-z0-9_.\-])(?P<host>[A-Za-z0-9][A-Za-
                             r"\.(?:local|internal|lan|corp|intranet|home\.arpa)\b(?![(\[]|\.[A-Za-z_])")
 _CODE_LEFT = re.compile(r"(?i)^(?:self|this|cls|os|sys|threading|asyncio|contextvars|config|cfg|settings|app|ctx"
                         r"|obj|module|np|pd|torch|tf|_[a-z_]*)$")
-# a bare 64-hex (or any 41+ hex run): nothing distinguishes it from a key. A LABELLED digest
-# (sha256:..., image@sha256:...) and a 40-hex git SHA-1 are not secrets.
-_HEXSECRET = re.compile(r"(?<![Ss][Hh][Aa]1[:=])(?<![Ss][Hh][Aa]\d{3}[:=])\b(?![A-Fa-f0-9]{40}\b)[A-Fa-f0-9]{40,}\b")
+# a hex run of 32+ with a credential word before it on the line (egress_shapes.hex_is_credential, rc6):
+# a bare digest, a git SHA, an image id or a dash-less UUID is not a secret.
+_HEXSECRET = _shapes.HEXSECRET
 
 # RFC 2606 / RFC 6761 reserve these names for documentation and testing; nobody receives mail there.
 # GitHub's noreply domain forwards nowhere either (rc4).
@@ -133,7 +133,7 @@ _HOLD_KINDS: list[tuple[str, re.Pattern, object]] = (
         ("CGNAT", _CGNAT, _ip_context_ok),
         ("PRIVIP6", _PRIVIP6, None),
         ("INTERNALHOST", _INTERNAL_HOST, _host_is_private),
-        ("HEXSECRET", _HEXSECRET, None),
+        ("HEXSECRET", _HEXSECRET, _shapes.hex_is_credential),
     ]
 )
 
@@ -240,14 +240,14 @@ def egress_header(headers) -> str | None:
 
 
 def directive(egress_header: str | None) -> str | None:
-    """The caller's X-Bifrost-Egress directive: None (absent or empty), "cloud", or "local". The value may
+    """The caller's X-Bifrost-Egress directive: None (no such header), "cloud", or "local". The value may
     list several (comma-separated, or several header fields joined by egress_header): it is "cloud" only if
     EVERY listed value is exactly `cloud` (case and surrounding space ignored); anything else -- `local`,
-    `local, cloud`, `cloud, local`, a typo -- is "local". Fail closed (rc4, rc5)."""
-    parts = [p.strip().lower() for p in (egress_header or "").split(",")]
-    parts = [p for p in parts if p]
-    if not parts:
+    `local, cloud`, `cloud, local`, a typo, an EMPTY value or an empty item (`cloud,`, `,`, a second field
+    left empty) -- is "local". Fail closed (rc4, rc5; empty values rc6, review 5 S2)."""
+    if egress_header is None:
         return None
+    parts = [p.strip().lower() for p in egress_header.split(",")]
     return "cloud" if all(p == "cloud" for p in parts) else "local"
 
 
@@ -301,8 +301,10 @@ def forward_headers(headers) -> dict:
         eg = egress_header(headers)
     except Exception:  # noqa: BLE001
         eg = None
-    if eg:
-        out["X-Bifrost-Egress"] = eg
+    if eg is not None:
+        # rc6: an empty or partly empty directive is forwarded as `local` -- what it means here -- so the
+        # inner request cannot read it as "no directive".
+        out["X-Bifrost-Egress"] = "local" if directive(eg) == "local" else eg
     try:
         v = headers.get("X-Bifrost-Source")
     except Exception:  # noqa: BLE001

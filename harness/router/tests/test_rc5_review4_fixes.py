@@ -132,7 +132,7 @@ def test_rc5_rows_fail_on_the_rc4_filter_control():
 
 
 KNOWN_MISSES_RC5 = [
-    "api key " + _fake(32, "hx5", "0123456789abcdef"),      # a bare unlabelled 32-hex key
+    "build " + _fake(32, "hx5", "0123456789abcdef"),        # a 32-hex value with no credential word before it
     "mysql -p" + PW,                                       # a short flag
     "the password is " + PW,                               # a sentence, no assignment
 ]
@@ -140,7 +140,8 @@ KNOWN_MISSES_RC5 = [
 
 def test_rc5_known_misses():
     assert [_kinds(t) for t in KNOWN_MISSES_RC5] == [[], [], []]
-    # labelled, the same 32-hex value holds
+    # labelled, the same 32-hex value holds -- by assignment, and (rc6) after a credential word
+    assert "HEXSECRET" in _kinds("api key " + _fake(32, "hx5", "0123456789abcdef"))
     assert "KEYVALUE" in _kinds("api_key=" + _fake(32, "hx5", "0123456789abcdef"))
 
 
