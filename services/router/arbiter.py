@@ -21,7 +21,7 @@ from pydantic import BaseModel
 # ---------------------------------------------------------------------------
 
 POLL_INTERVAL = int(os.getenv("ARBITER_POLL_INTERVAL", "5"))
-BROADCASTER_URL = os.getenv("BROADCASTER_URL", "http://192.168.x.4:8090")
+BROADCASTER_URL = os.getenv("BROADCASTER_URL", "http://broadcaster.example.invalid:8090")
 DEBOUNCE_SECONDS = int(os.getenv("ARBITER_DEBOUNCE_SECONDS", "30"))
 PROBE_TIMEOUT = int(os.getenv("ARBITER_PROBE_TIMEOUT", "5"))
 MAX_TRANSITIONS = 50

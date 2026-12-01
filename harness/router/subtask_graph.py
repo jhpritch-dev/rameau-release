@@ -268,7 +268,7 @@ _TIER_ENUM_MAP: dict[str, Tier] = {
     "2_devstral":  Tier.T2_DEVSTRAL,
     "2.5":         Tier.T2_5,
     "3-claude":    Tier.T3_CLAUDE,
-    "3-gemini":    Tier.T3_GEMINI,
+    # 3-gemini retired in v1.1: no name maps to it (rc5)
     "3-groq":      Tier.T3_FAST,
     # 2026-09-07: get_cascade() emits Tier.value, which is "3-fast" -- the key above is
     # "3-groq", so 3-fast has ALWAYS missed this map and silently become 1a-coder.
@@ -412,7 +412,6 @@ _CONTEXT_BUDGETS: dict[str, int] = {
     "2_devstral":  16384,
     "2.5":         65536,
     "3-claude":    65536,
-    "3-gemini":    65536,
     "3-groq":      8192,
 }
 
@@ -1064,14 +1063,14 @@ def _build_messages(
 
 
 def _egress_gate(messages: list[dict], tier_value: str) -> list[dict]:
-    """The dispatch_to_tier credential gate (main.py) for an AUTOPILOT cloud leg: one-way
-    mask, then the C114 leak report as counts only (enforcement stays the C114 review's)."""
-    messages, _map, _n = egress_guard.sanitize_messages_secrets(messages)
+    """The dispatch_to_tier credential gate (main.py) for an AUTOPILOT cloud leg: egress_guard's one
+    outbound gate -- mask every string, the C114 leak report, and (v1.1.0, rc5) refuse with
+    EgressLeakRefused when the leak check is enforced (the default). The leg then fails; nothing is sent."""
+    messages, _tools, _n, _leak = egress_guard.gate_cloud_payload(messages)
     if _n:
         log.warning("EGRESS_GATE: masked %d credential(s) before AUTOPILOT leg tier=%s", _n, tier_value)
-    _leak = egress_guard.outbound_leak_report(messages, _map)
     if _leak["leaked"] or _leak["residual"]:
-        log.error("EGRESS_LEAK_CHECK: path=autopilot tier=%s leaked=%s residual=%s (counts only)",
+        log.error("EGRESS_LEAK_CHECK: path=autopilot tier=%s leaked=%s residual=%s (counts only; enforce=off)",
                   tier_value, _leak["leaked"], _leak["residual"])
     return messages
 
@@ -2414,6 +2413,8 @@ async def _execute_async(state: SubtaskState) -> dict:
                 gateway_call_fn=_gw_call,
                 total_turn_timeout_s=AUTOPILOT_TOOL_LOOP_TIMEOUT,
                 request_id=f"{spec.graph_id}:{spec.subtask_id}",
+                # v1.1.0 (rc5, review 4 S5): a held graph's leg never searches the web either
+                egress_hold=graph_hold(getattr(spec, "graph_id", None)),
             )
             _leg_tool_loop = _resp.get("_bifrost_tool_loop")
             _loop_reason = (_leg_tool_loop or {}).get("reason")

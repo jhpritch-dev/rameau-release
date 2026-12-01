@@ -1,11 +1,13 @@
-# RAMEAU v1.1 — release notes
+# RAMEAU v1.1.0 — release notes
 
-v1.1 is a point release. It adds one feature, keeping private requests on your own machine,
-fixes a set of robustness problems in the router, and retires one cloud tier. **Read
-"Upgrading from 1.0" before deploying over a v1.0 install**: three behaviours change with no
-new configuration, and one of them moves COMPLEX traffic to a paid tier.
+**v1.1.0 is the first tagged release.** There was no tagged 1.0: "v1.0" below means the untagged
+`main` before this release, and "v0.1" in RELEASE-SCOPE.md names the scope the source landed
+under. This release adds one feature, keeping private requests on your own machine, fixes a set of
+robustness problems in the router, and retires one cloud tier. **If you deployed an earlier
+checkout of `main`, read "Upgrading" first**: four behaviours change with no new configuration,
+and one of them moves COMPLEX traffic to a paid tier.
 
-## Upgrading from 1.0
+## Upgrading from an untagged `main` checkout (pre-1.1)
 
 1. **COMPLEX requests now go to Claude (paid) in WORKSHOP, CLOUD_PLUS and CLOUD_ONLY.** In v1.0
    the image's COMPLEX cascade in those modes was `3-gemini` (Gemini 2.5 Flash). `3-gemini` is
@@ -23,10 +25,20 @@ new configuration, and one of them moves COMPLEX traffic to a paid tier.
    working: add a local tier to those cascades, exempt the caller with
    `BIFROST_PRIVACY_EXEMPT_SOURCES`, or set `BIFROST_PRIVACY_FILTER=off`.
 3. **TWO_PASS replies end with the backend's real `finish_reason`** instead of always `stop`.
+4. **A credential is never sent to a cloud tier** — the leak check, on by default. In the image this
+   covers exempt sources and `BIFROST_PRIVACY_FILTER=off` too; in the published source credentials
+   are masked and anything left is refused. `BIFROST_EGRESS_LEAK_ENFORCE=0` logs instead.
 
-Published source (`harness/router/`) only: a request that names a tier directly (model alias or
-`X-Tier-Override`) no longer takes TWO_PASS; `bifrost-gemini` is no longer advertised (naming it
-is a 400 `model_not_found`, and `X-Tier-Override: 3-gemini` a 400 `tier_retired`).
+Published source (`harness/router/`) only:
+
+- **The COMPLEX TWO_PASS reviewer moves from Gemini to Claude (paid)** (`review_prompts.py`), and
+  the `CLOUD_PLUS` / `CLOUD_ONLY` COMPLEX cascades lose `3-gemini` and begin with `3-synthesis`. A
+  source deployment that relied on Gemini for COMPLEX reviews needs `ANTHROPIC_API_KEY`, or
+  `3-gemini` restored in `fleet_config.json`, `config.py` and `review_prompts.py`.
+- A request that names a tier directly (model alias or `X-Tier-Override`) no longer takes
+  TWO_PASS.
+- `bifrost-gemini` is no longer advertised (naming it is a 400 `model_not_found`, and
+  `X-Tier-Override: 3-gemini` a 400 `tier_retired`).
 
 ## New: private requests stay local
 
@@ -42,11 +54,17 @@ assignments (`DB_PASSWORD=...`, `OPENAI_API_KEY=...`, `client_secret: ...`), `Au
 headers, private key blocks (PEM and PGP), passwords in connection URLs, JWTs, private,
 link-local, CGNAT and IPv6 unique-local addresses, hosts on private DNS suffixes (`.internal`,
 `.local`, `.lan`, ...), user home paths, UNC paths, e-mail addresses, and the words in
-`BIFROST_PRIVACY_TERMS`. On a match every cloud tier is dropped and the request is served
+`BIFROST_PRIVACY_TERMS`. Credential assignments include camelCase and glued keys
+(`clientSecret`, `PGPASSWORD`), PHP/Ruby hashes, long command-line flags (`--password X`) and short
+literals (`password=admin`). On a match every cloud tier is dropped and the request is served
 locally; with no local tier left the answer is **503 `EGRESS_HOLD_NO_LOCAL_TIER`** (the same
 code on `/v1/chat/completions` and, in the published source, `/v1/messages`). A message the
 scanner cannot read is held as `SCAN_ERROR`. `X-Bifrost-Egress: local` forces the hold; any value
-other than exactly `cloud` counts as `local`.
+other than exactly `cloud` counts as `local`, and every field of a repeated header is read.
+
+**The leak check.** Separately from the filter, the router never sends a cloud tier a payload that
+still carries a credential: it is decided before routing (held, `hold: leak`) and checked again at
+the dispatch point. On by default; `BIFROST_EGRESS_LEAK_ENFORCE=0` turns refusal into a log line.
 
 The README section "Keeping private requests local" is the contract: a table of what the filter
 catches, what it deliberately lets through (example domains, placeholders, templates, code), its
@@ -58,15 +76,19 @@ TWO_PASS, PIPELINE, FANOUT, AUTOPILOT) × every way of addressing a tier (the cl
 `X-Tier-Override` and model aliases to local and to cloud tiers, `/v1/messages`, and the A2A
 endpoint) × with and without tools × held by content and by directive; plus `/autopilot/submit`,
 AUTOPILOT legs including the leg tool loop, knowledge-base enrichment (the request is decided again
-after KB text is added), and web search (never run for a held request). Streaming, `/v1/completions`,
+after KB text is added), web search (never run for a held request — neither the enrichment search
+nor the tool loop's `web_search` tool), the leak check on chat, `/v1/messages`, the TWO_PASS review
+and AUTOPILOT legs, and repeated `X-Bifrost-Egress` fields. Streaming, `/v1/completions`,
 slash commands and anything else not listed are **best effort**: they share the routing code, but
 no test covers them.
 
 **Masking, published source.** Every request the published source does send to a cloud tier has
-its credentials masked first, with the same shape definitions the hold uses (`egress_shapes.py`) —
-so a request let out by `X-Bifrost-Egress: cloud` on a direct address, an exempt source, or with the
-filter off still does not carry a pasted `.env` in the clear. The image has no mask: with the filter
-on, a credential holds the request instead.
+its credentials masked first, with the same shape definitions the hold uses (`egress_shapes.py`),
+in every string the hold reads (content of any shape, nested tool results, tool-call arguments as a
+string or an object, message `name`, tool definitions) — so a request let out by
+`X-Bifrost-Egress: cloud` on a direct address, an exempt source, or with the filter off still does
+not carry a pasted `.env` in the clear, and the leak check refuses anything the mask missed. The
+image has no mask: a credential holds the request instead.
 
 `X-Bifrost-Source` and `X-Bifrost-Egress` are caller-set and not authenticated: an exempt source
 is a convenience for trusted callers on your own network, not a security boundary. The published
@@ -105,7 +127,10 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models never receive `think: false`.
   `fleet_config.json`, cascades, policy, alias and capability tables. The name is still classed
   as cloud if you add it back.
 - **Version** is `1.1.0` everywhere: OpenAPI, `GET /` and Prometheus `bifrost_router_info`, in
-  the image and the published source.
+  the image and the published source, and the published source's A2A agent card and Anthropic
+  adapter (one constant per tree: `ROUTER_VERSION`).
+- **A held request with tools and no tool-capable local tier** answers with the hold's own 503
+  (`EGRESS_HOLD_NO_LOCAL_TIER`), not `no_tool_capable_tier`.
 
 ## Known differences and gaps
 
@@ -114,17 +139,20 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models never receive `think: false`.
   says `machine: "cloud"` (or a hosted backend `type`) as cloud. An ollama backend on a remote
   host, or an ollama `:cloud` model, counts as local in the image.
 - **Filter misses, by design:** home-relative paths (`~/...`), paths under `/root/`, Windows paths
-  outside `\Users\`, and an unquoted literal shaped like an identifier (`DB_PASSWORD=my_pass_1`).
-  List such values in `BIFROST_PRIVACY_TERMS` if they matter to you.
+  outside `\Users\`, an unquoted literal shaped like an identifier (`DB_PASSWORD=my_pass_1`), a bare
+  unlabelled 32-character hex key, a connection-URL password containing `/`, a short flag
+  (`mysql -p...`), and a credential in a sentence with no assignment. List such values in
+  `BIFROST_PRIVACY_TERMS` if they matter to you.
 - **Filter false positives:** an address on a domain it cannot tell from a real one
-  (`foo@bar.baz`), a four-part version without `==`, and container or cluster addresses.
+  (`foo@bar.baz`), a four-part version without an operator or `v`, container or cluster addresses,
+  and a pagination cursor named like a token (`nextPageToken`).
 - **Best effort, untested:** the hold on streaming responses, `/v1/completions`, slash commands and
   any path not listed under "Where it is guaranteed".
 
 ## Verification
 
-This is the fourth release candidate. Three independent reviews ran against the earlier
-candidates (PR #26, and PR #27 twice); every finding they raised is fixed or documented here, and
+This is the fifth release candidate. Four independent reviews ran against the earlier
+candidates (PR #26, and PR #27 three times); every finding they raised is fixed or documented here, and
 PR #27's description maps each one to its fix and test. Each new behaviour has a control test that
 must come out the other way. The matrix test drives every strategy × every way of addressing a
 tier (now including the A2A endpoint) × with and without tools × held private prompt and `local`

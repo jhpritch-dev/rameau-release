@@ -480,7 +480,17 @@ def test_both_profiles_define_EXACTLY_the_same_keys():
         return {ln.split("=", 1)[0] for ln in text.splitlines()
                 if ln and not ln.startswith("#")}
     assert keys(describe("loopback")) == keys(describe("compose"))
-    assert keys(describe("loopback")) == {s.env for s in ENDPOINTS.values()}
+    from resolver import SETTINGS
+    assert keys(describe("loopback")) == {s.env for s in ENDPOINTS.values()} | set(SETTINGS)
+
+
+def test_the_examples_ship_the_leak_check_on():
+    """v1.1.0 (rc5): the leak check is ON by default, and both example files say so with the value the
+    router uses when the key is unset -- copying an example must never turn it off."""
+    from resolver import SETTINGS
+    assert SETTINGS == {"BIFROST_EGRESS_LEAK_ENFORCE": "1"}
+    for mode in ("loopback", "compose"):
+        assert "\nBIFROST_EGRESS_LEAK_ENFORCE=1\n" in describe(mode), mode
 
 
 def test_every_registry_entry_has_a_compose_service():

@@ -14,8 +14,12 @@ realistic timeline is stated rather than an aspirational one.
 
 ## Supported versions
 
-Nothing is supported yet. v0.1 is not tagged. Once it is, the most recent minor version is
-the only supported one.
+| version | supported |
+|---|---|
+| 1.1.x | yes |
+| anything older (untagged `main` checkouts) | no |
+
+v1.1.0 is the first tagged release. The most recent minor version is the only supported one.
 
 ## Scope
 

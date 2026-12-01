@@ -42,22 +42,22 @@ import egress_shapes as _shapes
 # kind -> (pattern, predicate or None). A predicate decides whether a match IS private material.
 _PRIVATE_V4 = (r"(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|169\.254"
                r"|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\.\d{1,3}\.\d{1,3}")
-# not after a version operator or a v (a four-part version pinned with == or written v-prefixed), not
-# the first four parts of a longer
-# dotted run (a five-part version)
-_NOT_A_VERSION = r"(?<![=<>~!]=)(?<![<>vV])"
+# not after a version operator (a four-part version pinned with ==, >=, ~=, !=, <=), not glued to a
+# letter, digit or dot (v10.1.2.3, a longer dotted run), not the first four parts of a five-part version.
+# An underscore does not glue (host_10.1.2.3 holds). A single < or > is decided by _ip_context_ok.
+_NOT_A_VERSION = r"(?<![=<>~!]=)(?<![0-9A-Za-z.])"
 
-_EMAIL = re.compile(r"\b(?!git@[A-Za-z0-9.\-]+:)[A-Za-z0-9._%+\-]+@(?P<domain>[A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b")
-_WINPATH = re.compile(r"(?i)(?<![A-Za-z0-9])[A-Za-z]:[\\/]Users[\\/](?P<user>[^\\/:*?\"<>|\r\n\s]+)")
+_EMAIL = re.compile(r"(?<!//)\b(?!git@[A-Za-z0-9.\-]+:)[A-Za-z0-9._%+\-]+@(?P<domain>[A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b")
+_WINPATH = re.compile(r"(?i)(?<![A-Za-z0-9])[A-Za-z]:(?:[\\/]+)Users(?:[\\/]+)(?P<user>[^\\/:*?\"<>|\r\n\s]+)")
 _NIXPATH = re.compile(r"/(?:home|Users)/(?P<user>[^/\s\"':;,]+)")
-_PRIVIP = re.compile(_NOT_A_VERSION + r"\b" + _PRIVATE_V4 + r"\b(?!\.\d)")
+_PRIVIP = re.compile(_NOT_A_VERSION + _PRIVATE_V4 + r"\b(?!\.\d)")
 # Carrier-grade NAT, 100.64/10 (overlay VPNs) -- reported as its own kind as well as PRIVIP.
-_CGNAT = re.compile(_NOT_A_VERSION + r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b(?!\.\d)")
+_CGNAT = re.compile(_NOT_A_VERSION + r"100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b(?!\.\d)")
 # an IPv6 unique-local address (fc00::/7) with at least one hextet after the prefix -- the bare prefix
 # `fd00::` or `fc00::/7` names a range, not a host (rc4)
 _PRIVIP6 = re.compile(r"(?i)(?<![0-9a-f:])f[cd][0-9a-f]{2}:(?:[0-9a-f]{0,4}:){1,6}[0-9a-f]{1,4}(?![0-9a-f:])")
 # a UNC path names a host and a share (\\fileserver\finance\...)
-_UNCPATH = re.compile(r"(?<![\\\w])\\\\[A-Za-z0-9][A-Za-z0-9.\-]+\\[A-Za-z0-9$._\-]+")
+_UNCPATH = re.compile(r"(?<![\\\w])\\{2,}[A-Za-z0-9][A-Za-z0-9.\-]+\\+[A-Za-z0-9$._\-]+")
 # a host on a private DNS suffix -- internal, local, lan, corp, intranet, home.arpa (rc4). Not code: the
 # suffix word used as a call or inside an attribute chain, or after a well-known namespace, is not a
 # hostname.
@@ -79,6 +79,8 @@ _PLACEHOLDER_USERS = frozenset({
     "user", "username", "user-name", "user_name", "you", "your-name", "your_name", "yourname",
     "yourusername", "your-username", "public", "default", "all users", "<user>", "<username>",
     "<you>", "$user", "${user}", "%username%", "$env:username", "me", "shared",
+    # the default account of a CI runner or a stock cloud image (rc5, review 4, S6)
+    "runner", "ubuntu", "ec2-user", "vagrant", "circleci", "travis",
 })
 
 
@@ -86,9 +88,38 @@ def _user_is_placeholder(user: str) -> bool:
     return user.strip().lower() in _PLACEHOLDER_USERS
 
 
+# Code syntax around a dotted name: assigned to, called, subscripted, or itself the right-hand side of an
+# assignment, a return, or a call argument. Only THEN does a well-known code name on the left (self, app,
+# config, ...) make `app.<suffix>` an attribute rather than a host. A URL, an ssh/curl target or a bare
+# mention in prose is a host (rc5, review 4, S4).
+_CODE_AFTER = re.compile(r"^\s*(?:[=(\[]|\)|,)")
+_CODE_BEFORE = re.compile(r"(?:[=(,]|\breturn|\bawait)\s*$")
+
+
 def _host_is_private(m: re.Match) -> bool:
     first = m.group("host").split(".")[0]
-    return not _CODE_LEFT.match(first)
+    if not _CODE_LEFT.match(first):
+        return True
+    before = m.string[max(0, m.start() - 40):m.start()]
+    after = m.string[m.end():m.end() + 8]
+    if before.endswith(("://", "@")) or re.match(r"^:\d", after) or after.startswith("/"):
+        return True           # a URL, a user@host, host:port, host/path
+    return not (_CODE_AFTER.match(after) or _CODE_BEFORE.search(before))
+
+
+def _ip_context_ok(m: re.Match) -> bool:
+    """A private address right after a single < or > is a version bound (pkg<ADDR) only when a package
+    name sits against it. A tag (<host>ADDR</host>), an angle-bracketed address (<ADDR>) and a shell
+    redirect (ping >ADDR) hold (rc5, review 4, S3). ADDR: any private four-part address."""
+    i = m.start()
+    s = m.string
+    if i == 0 or s[i - 1] not in "<>":
+        return True
+    if i < 2 or not re.match(r"[A-Za-z0-9_\])]", s[i - 2]):
+        return True           # nothing glued before the bracket: not a version bound
+    if s[i - 1] == ">" and re.search(r"<[A-Za-z][\w:.\-]*(?:\s[^<>]*)?$", s[max(0, i - 120):i - 1]):
+        return True           # the end of an opening tag
+    return False
 
 
 _HOLD_KINDS: list[tuple[str, re.Pattern, object]] = (
@@ -98,8 +129,8 @@ _HOLD_KINDS: list[tuple[str, re.Pattern, object]] = (
         ("WINPATH", _WINPATH, lambda m: not _user_is_placeholder(m.group("user"))),
         ("NIXPATH", _NIXPATH, lambda m: not _user_is_placeholder(m.group("user"))),
         ("UNCPATH", _UNCPATH, None),
-        ("PRIVIP", _PRIVIP, None),
-        ("CGNAT", _CGNAT, None),
+        ("PRIVIP", _PRIVIP, _ip_context_ok),
+        ("CGNAT", _CGNAT, _ip_context_ok),
         ("PRIVIP6", _PRIVIP6, None),
         ("INTERNALHOST", _INTERNAL_HOST, _host_is_private),
         ("HEXSECRET", _HEXSECRET, None),
@@ -193,13 +224,58 @@ def private_kinds(messages, tools=None) -> list[str]:
         return ["SCAN_ERROR"]
 
 
-def directive(egress_header: str | None) -> str | None:
-    """The caller's X-Bifrost-Egress directive: None (absent or empty), "cloud", or "local". Any value
-    other than exactly `cloud` (case and surrounding space ignored) is "local" -- fail closed (rc4)."""
-    v = (egress_header or "").strip().lower()
-    if not v:
+def egress_header(headers) -> str | None:
+    """EVERY X-Bifrost-Egress field of a request, joined with ", " (None if there is none). A header sent
+    twice is two fields; reading only the first let `cloud` then `local` count as `cloud` (rc5, review 4,
+    S2). `headers` is a Starlette Headers (getlist), any mapping with .get(), or None."""
+    if headers is None:
         return None
-    return "cloud" if v == "cloud" else "local"
+    try:
+        vals = headers.getlist("X-Bifrost-Egress")
+    except AttributeError:
+        v = headers.get("X-Bifrost-Egress")
+        vals = [] if v is None else [v]
+    vals = [v for v in vals if v is not None]
+    return ", ".join(vals) if vals else None
+
+
+def directive(egress_header: str | None) -> str | None:
+    """The caller's X-Bifrost-Egress directive: None (absent or empty), "cloud", or "local". The value may
+    list several (comma-separated, or several header fields joined by egress_header): it is "cloud" only if
+    EVERY listed value is exactly `cloud` (case and surrounding space ignored); anything else -- `local`,
+    `local, cloud`, `cloud, local`, a typo -- is "local". Fail closed (rc4, rc5)."""
+    parts = [p.strip().lower() for p in (egress_header or "").split(",")]
+    parts = [p for p in parts if p]
+    if not parts:
+        return None
+    return "cloud" if all(p == "cloud" for p in parts) else "local"
+
+
+def leak_enforce_enabled() -> bool:
+    """BIFROST_EGRESS_LEAK_ENFORCE: "1" (default since v1.1.0) refuses a cloud dispatch whose payload still
+    carries a credential the router can see; "0" only logs it. Read per call."""
+    return os.environ.get("BIFROST_EGRESS_LEAK_ENFORCE", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+_LEAK_KINDS = frozenset(_shapes.CREDENTIAL_KINDS | {"HEXSECRET"})
+
+
+def credential_kinds(messages, tools=None) -> list[str]:
+    """The CREDENTIAL kinds (egress_shapes + bare long hex) present in `messages` / `tools`, regardless of
+    exempt sources or the filter switch -- the leak check's question, not the hold's. SCAN_ERROR when the
+    payload cannot be read."""
+    try:
+        texts = _texts(messages)
+        if tools is not None:
+            _strings(tools, texts)
+        found = set()
+        for text in texts:
+            for kind, rx, pred in _HOLD_KINDS:
+                if kind in _LEAK_KINDS and kind not in found and _kind_present(rx, pred, text):
+                    found.add(kind)
+        return sorted(found)
+    except Exception:  # noqa: BLE001
+        return ["SCAN_ERROR"]
 
 
 def egress_decision(messages, source: str, egress_header: str | None, tools=None) -> str | None:
@@ -220,11 +296,17 @@ def forward_headers(headers) -> dict:
     v1.1-rc4 (review 3, B1): the A2A endpoint looped back to /v1/chat/completions without them, so a
     request marked `local` lost its directive on the way. `headers` is any mapping with .get()."""
     out = {}
-    for name in ("X-Bifrost-Egress", "X-Bifrost-Source"):
-        try:
-            v = headers.get(name)
-        except Exception:  # noqa: BLE001
-            v = None
-        if v:
-            out[name] = v
+    eg = None
+    try:
+        eg = egress_header(headers)
+    except Exception:  # noqa: BLE001
+        eg = None
+    if eg:
+        out["X-Bifrost-Egress"] = eg
+    try:
+        v = headers.get("X-Bifrost-Source")
+    except Exception:  # noqa: BLE001
+        v = None
+    if v:
+        out["X-Bifrost-Source"] = v
     return out

@@ -213,5 +213,38 @@ def test_in_process_guard_refuses_local_services(addr):
         socket.getaddrinfo(*addr)
 
 
-def test_in_process_guard_leaves_the_ephemeral_loopback_range_alone():
-    assert socket.getaddrinfo("127.0.0.1", 50123)                       # control: asyncio's self-pipe range
+def test_in_process_guard_allows_a_high_port_this_process_listens_on():
+    """v1.1.0 (rc5): the ephemeral range is open only to a socket listening in THIS process (asyncio's
+    self-pipe, an in-process test server). A high port nobody here listens on is refused."""
+    srv = socket.socket()
+    try:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        assert socket.getaddrinfo("127.0.0.1", port)                    # control: our own listener
+        cli = socket.socket()
+        try:
+            cli.connect(("127.0.0.1", port))
+        finally:
+            cli.close()
+    finally:
+        srv.close()
+
+
+@pytest.mark.parametrize("port", [32768, 50123, 65000])
+def test_in_process_guard_refuses_a_high_port_another_process_runs(port):
+    from shared import netguard
+    if port in netguard._LISTENING:
+        pytest.skip("this process happens to listen on %d" % port)
+    with pytest.raises(ConnectionRefusedError, match="netguard"):
+        socket.getaddrinfo("127.0.0.1", port)
+
+
+def test_asyncio_still_runs_under_the_guard():
+    """CONTROL: the Windows proactor's self-pipe is a loopback socketpair on an ephemeral port."""
+    import asyncio
+    loop = asyncio.new_event_loop()
+    try:
+        assert loop.run_until_complete(asyncio.sleep(0, result=7)) == 7
+    finally:
+        loop.close()

@@ -420,13 +420,15 @@ async def two_pass_stream(
             # 2026-10-13 audit: this cloud call never passed main.dispatch_to_tier, the only place
             # cloud-bound messages were masked. Same one-way credential gate and the same C114
             # leak report (counts only; enforcement stays the C114 review's decision), here.
-            review_messages, _eg_map, _eg_n = egress_guard.sanitize_messages_secrets(review_messages)
+            # v1.1.0 (rc5): the one outbound gate (mask every string, leak report, refuse when the leak check
+            # is enforced -- the default). A refusal raises EgressLeakRefused into the except below: the draft
+            # is delivered unreviewed and nothing is sent.
+            review_messages, _eg_tools, _eg_n, _eg_leak = egress_guard.gate_cloud_payload(review_messages)
             if _eg_n:
                 log.warning(f"EGRESS_GATE: masked {_eg_n} credential(s) before the TWO_PASS cloud review")
-            _eg_leak = egress_guard.outbound_leak_report(review_messages, _eg_map)
             if _eg_leak["leaked"] or _eg_leak["residual"]:
                 log.error(f"EGRESS_LEAK_CHECK: path=two_pass leaked={_eg_leak['leaked']} "
-                          f"residual={_eg_leak['residual']} (counts only)")
+                          f"residual={_eg_leak['residual']} (counts only; enforce=off)")
 
         # Dispatch to the right cloud backend
         if review_kind == "local":

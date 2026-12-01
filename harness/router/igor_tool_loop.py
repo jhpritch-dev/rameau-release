@@ -1199,8 +1199,13 @@ async def run_tool_loop(
     depth: int = 0,
     tier_resolver: Optional[Callable[[str], Any]] = None,
     raise_on_backend_error: bool = False,
+    egress_hold: Optional[str] = None,
 ) -> dict:
     """Run the model<->tool iteration loop for a caller ROLE (B2).
+
+    egress_hold (v1.1.0, rc5, review 4 S5): the request's privacy hold ("privacy:...", "directed:local",
+        "leak:..."), or None. A held request's text may not leave the machine, and a query the model writes
+        from it is that text: web_search answers "refused" without a request to the search engine.
 
     depth (B2 Option B fence): the delegation depth of THIS loop. 0 = top caller (CC/Igor).
         delegate_subtask is refused fail-closed when depth >= MAX_DELEGATE_DEPTH, and the
@@ -1646,6 +1651,7 @@ async def run_tool_loop(
                         role="leaf",
                         depth=_d + 1,
                         tier_resolver=tier_resolver,
+                        egress_hold=egress_hold,   # rc5: a leaf of a held request is held too
                     )
                     _ans = ""
                     try:
@@ -1689,6 +1695,16 @@ async def run_tool_loop(
                         _halted_web = bool(_bifrost_halt.halted())
                     except Exception:                       # noqa: BLE001
                         _halted_web = False
+                if egress_hold:
+                    log.info(f"TOOL_LOOP_EGRESS_HOLD: request_id={request_id} iter={iteration} "
+                             f"tool={name} refused ({str(egress_hold).split(':')[0]})")
+                    _plan.append({"tc_id": tc_id, "kind": "msg",
+                                  "content": json.dumps({
+                                      "error": "web_search refused: this request is held local "
+                                               "(privacy hold) and a search query would carry its "
+                                               "text off the machine. Answer without searching.",
+                                      "kind": "egress_hold"})})
+                    continue
                 if _halted_web:
                     log.warning(f"TOOL_LOOP_HALTED: request_id={request_id} "
                                 f"iter={iteration} tool={name}")

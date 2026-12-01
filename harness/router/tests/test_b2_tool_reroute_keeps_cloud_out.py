@@ -42,14 +42,17 @@ def test_held_tools_request_never_reaches_cloud_through_the_reroute(rig, first_l
     r = rig["post"](PRIVATE, band="FRONTIER", tools=TOOLS)
     assert _cloud(rig["dispatched"]) == [], rig["dispatched"]
     assert r.status_code == 503
-    body = r.json()
-    assert body["error"] == "no_tool_capable_tier" and body["hold"] == "privacy"
+    # v1.1.0 (rc5, review 4 NIT): a HELD request with no tool-capable local tier answers with the hold's own
+    # 503 (the code every other hold uses), not no_tool_capable_tier
+    err = r.json()["error"]
+    assert err["code"] == "EGRESS_HOLD_NO_LOCAL_TIER" and err["hold"] == "privacy"
 
 
 def test_directed_local_tools_request_never_reaches_cloud(rig, first_local_incapable):
     r = rig["post"](CLEAN, band="FRONTIER", tools=TOOLS, headers={"X-Bifrost-Egress": "local"})
     assert _cloud(rig["dispatched"]) == [] and r.status_code == 503
-    assert r.json()["hold"] == "directed"
+    err = r.json()["error"]
+    assert err["code"] == "EGRESS_HOLD_NO_LOCAL_TIER" and err["hold"] == "directed"
 
 
 def test_held_tools_request_reroutes_to_a_capable_LOCAL_tier(rig, monkeypatch):

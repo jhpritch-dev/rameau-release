@@ -1,4 +1,8 @@
-# Release scope for v0.1
+# Release scope (the v0.1 assembly scope)
+
+This document was written as the scope for "v0.1", the name the source landed under. No v0.1 was
+tagged: the first tag is **v1.1.0**, which ships this scope plus the changes in
+[RELEASE-NOTES-v1.1.md](RELEASE-NOTES-v1.1.md). "v0.1" below names the scope, not a release.
 
 This document exists so that the README never has to claim something the code does not do.
 It is the contract: anything cut is listed here as cut, by name.

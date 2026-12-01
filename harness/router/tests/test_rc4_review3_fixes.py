@@ -179,9 +179,9 @@ def _holds_rows():
     ]
 
 
-@pytest.mark.parametrize("i", range(44))
-def test_review3_credential_and_host_rows_hold(i):
-    text, kind = _holds_rows()[i]
+@pytest.mark.parametrize("text,kind", _holds_rows(), ids=[f"{i}-{k}" for i, (_, k) in enumerate(_holds_rows())])
+def test_review3_credential_and_host_rows_hold(text, kind):
+    # v1.1.0 (rc5, review 4 NIT): iterate the rows themselves, so a row added to the table is a test
     kinds = _kinds(text)
     assert kinds, (text[:40], kinds)
     if kind:
@@ -219,8 +219,9 @@ PASSES = [
 ]
 
 
-def test_holds_rows_count_matches_the_parametrize():
-    assert len(_holds_rows()) == 44
+def test_holds_rows_floor():
+    # a FLOOR, not a pin: the table grows; it must never shrink below rc4's 44 rows
+    assert len(_holds_rows()) >= 44
 
 
 @pytest.mark.parametrize("text", PASSES)

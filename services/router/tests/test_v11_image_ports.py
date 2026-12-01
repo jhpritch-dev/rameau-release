@@ -36,7 +36,7 @@ import sys, json, asyncio, os
 _ng = {}; exec(compile(open(%r, encoding="utf-8").read(), "netguard", "exec"), _ng); _ng["install"]()
 sys.path.insert(0, %r)
 for _v in ("BIFROST_PRIVACY_FILTER", "BIFROST_PRIVACY_EXEMPT_SOURCES", "BIFROST_PRIVACY_TERMS",
-           "BIFROST_THINK_OMIT_MODELS", "BIFROST_ROUTING_CACHE_SERVE"):
+           "BIFROST_THINK_OMIT_MODELS", "BIFROST_ROUTING_CACHE_SERVE", "BIFROST_EGRESS_LEAK_ENFORCE"):
     os.environ.pop(_v, None)
 PRIVATE = "Read C:/Users/someone/notes.txt and summarize the design"  # rameau-scan: allow user-home-path -- test fixture: the filter/redaction must detect this shape
 CLEAN = "Explain what a binary search does"
@@ -218,18 +218,22 @@ refused = {
     "lan_rfc1918": probe("192.168.7.20", 80),   # rameau-scan: allow -- test fixture: the guard must refuse this shape
     "lan_cgnat": probe("100.101.2.3", 443),     # rameau-scan: allow -- test fixture: the guard must refuse this shape
     "lan_ula": probe("fd12::1", 80),
+    # v1.1.0 (rc5): a high loopback port another process runs is refused too
+    "high_port_other_process": probe("127.0.0.1", 50123),
 }
-# ... while the OS's ephemeral loopback range (asyncio's self-pipe, a test server on port 0) and
+# ... while a high port THIS process listens on (asyncio's self-pipe, a test server on port 0) and
 # names that are not local stay untouched -- `.invalid` fails in the resolver, not in the guard.
+_srv = socket.socket(); _srv.bind(("127.0.0.1", 0)); _srv.listen(1)
 allowed = {
-    "ephemeral_loopback": probe("127.0.0.1", 50123),
+    "own_listener": probe("127.0.0.1", _srv.getsockname()[1]),
     "invalid_name": probe("ollama.invalid", 11434),
 }
+_srv.close()
 print(json.dumps({"res": res, "refused": refused, "allowed": allowed}))
 ''')
     assert out["res"] == {"socket": "netguard", "httpx_localhost": "netguard", "httpx_async_ip": "netguard"}, out
     assert set(out["refused"].values()) == {"netguard"}, out["refused"]
-    assert out["allowed"]["ephemeral_loopback"] == "allowed", out
+    assert out["allowed"]["own_listener"] == "allowed", out
     assert out["allowed"]["invalid_name"] not in ("netguard", "allowed"), out   # resolver error, not the guard
 
 

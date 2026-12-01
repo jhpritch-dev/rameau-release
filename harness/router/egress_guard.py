@@ -208,16 +208,46 @@ class _Span:
         return self._s
 
 
+class EgressLeakRefused(RuntimeError):
+    """A cloud dispatch refused because its payload still carries a credential after masking
+    (BIFROST_EGRESS_LEAK_ENFORCE, on by default since v1.1.0). `kinds` names what was seen -- never a value."""
+
+    def __init__(self, kinds):
+        self.kinds = sorted(kinds) or ["UNKNOWN"]
+        super().__init__("egress leak check: credential-shaped content would reach a cloud tier (%s)"
+                         % ",".join(self.kinds))
+
+
+def _mask_value(value, san, depth=0):
+    """Return `value` with every string inside it masked by `san` (dict KEYS are left alone: a key that is
+    itself a credential is caught by the leak check, which then refuses). Returns the SAME object when
+    nothing changed, so callers can tell."""
+    if depth > 32:
+        return value
+    if isinstance(value, str):
+        return san(value)
+    if isinstance(value, dict):
+        out, changed = {}, False
+        for k, v in value.items():
+            nv = _mask_value(v, san, depth + 1)
+            changed = changed or (nv is not v)
+            out[k] = nv
+        return out if changed else value
+    if isinstance(value, list):
+        out = [_mask_value(v, san, depth + 1) for v in value]
+        return out if any(a is not b for a, b in zip(out, value)) else value
+    return value
+
+
 def sanitize_messages_secrets(messages: list[dict]) -> tuple[list[dict], dict[str, str], int]:
-    """Credential-only outbound gate for a chat-messages list. Walks each message's
-    `content` (both plain-string and Anthropic list-of-blocks shapes) AND, since CEREMONY 114,
-    each assistant `tool_calls[*].function.arguments`, masking ONLY the _SECRET_KINDS
-    (SECRET/BEARER/HEXSECRET/JWT) so a leaked key can never cross to a cloud tier. Returns
-    (new_messages, merged_mapping, num_masked). Non-mutating: builds a fresh list and
-    only shallow-copies the messages that actually changed. No inbound reconstitution
-    is paired -- the client never needs a masked credential echoed back, and the cloud
-    model can transform a placeholder mid-stream (making round-trip reversal unreliable),
-    so masking is one-way by design."""
+    """Credential-only outbound gate for a chat-messages list. Masks ONLY the _SECRET_KINDS (every
+    egress_shapes credential kind, plus bare long hex) in EVERY string a message carries except its role:
+    `content` in any shape (string, content blocks, nested tool_result blocks), tool_calls arguments as a
+    string OR an object, `name`, and any other field (v1.1-rc5, review 4, S1 -- the walk used to stop at
+    `content`, block `text` and string arguments, so the mask was narrower than the hold, which reads every
+    string). Returns (new_messages, merged_mapping, num_masked). Non-mutating: builds a fresh list and copies
+    only what changed. No inbound reconstitution is paired -- the client never needs a masked credential
+    echoed back, and the cloud model can transform a placeholder mid-stream, so masking is one-way."""
     if not messages:
         return messages, {}, 0
     mapping: dict[str, str] = {}
@@ -225,10 +255,8 @@ def sanitize_messages_secrets(messages: list[dict]) -> tuple[list[dict], dict[st
 
     def _san(s: str) -> str:
         nonlocal n
-        # 2026-10-12, CEREMONY 114: NO placeholder skip. `"__BIFROST_" in s` used to return the
-        # string untouched, so a raw credential crossed whenever the same string also held an
-        # echoed placeholder. A re-scan is idempotent by construction: no _SECRET_KINDS pattern
-        # matches a placeholder (BEARER refuses one explicitly).
+        # CEREMONY 114: NO placeholder skip -- a re-scan is idempotent by construction (no _SECRET_KINDS
+        # pattern matches a placeholder).
         if not s:
             return s
         out, m = sanitize_outbound(s, kinds=_SECRET_KINDS)
@@ -239,42 +267,37 @@ def sanitize_messages_secrets(messages: list[dict]) -> tuple[list[dict], dict[st
 
     new_msgs: list[dict] = []
     for msg in messages:
-        content = msg.get("content")
-        if isinstance(content, str):
-            sanitized = _san(content)
-            if sanitized is not content:
-                msg = {**msg, "content": sanitized}
-        elif isinstance(content, list):
-            new_blocks = []
-            changed = False
-            for block in content:
-                if isinstance(block, dict) and isinstance(block.get("text"), str):
-                    st = _san(block["text"])
-                    if st is not block["text"]:
-                        block = {**block, "text": st}
-                        changed = True
-                new_blocks.append(block)
-            if changed:
-                msg = {**msg, "content": new_blocks}
-        # 2026-10-12, CEREMONY 114: an assistant's tool_calls carry their arguments OUTSIDE
-        # `content` and were never walked, so a credential a local tier put into a tool call
-        # crossed when the conversation escalated to cloud. The arguments are a JSON string;
-        # masking inside it as text keeps it valid JSON (a placeholder is [A-Z0-9_]).
-        calls = msg.get("tool_calls")
-        if isinstance(calls, list):
-            new_calls, calls_changed = [], False
-            for call in calls:
-                fn = call.get("function") if isinstance(call, dict) else None
-                if isinstance(fn, dict) and isinstance(fn.get("arguments"), str):
-                    sa = _san(fn["arguments"])
-                    if sa is not fn["arguments"]:
-                        call = {**call, "function": {**fn, "arguments": sa}}
-                        calls_changed = True
-                new_calls.append(call)
-            if calls_changed:
-                msg = {**msg, "tool_calls": new_calls}
+        if isinstance(msg, dict):
+            out, changed = {}, False
+            for key, value in msg.items():
+                if key == "role":
+                    out[key] = value
+                    continue
+                nv = _mask_value(value, _san)
+                changed = changed or (nv is not value)
+                out[key] = nv
+            msg = out if changed else msg
         new_msgs.append(msg)
     return new_msgs, mapping, n
+
+
+def sanitize_tools_secrets(tools):
+    """The same credential mask over a request's tool DEFINITIONS (names, descriptions, schemas, enums):
+    a cloud tier receives them too (rc5, review 4, S1). Returns (tools, mapping, num_masked)."""
+    if not tools:
+        return tools, {}, 0
+    mapping: dict[str, str] = {}
+    n = 0
+
+    def _san(s: str) -> str:
+        nonlocal n
+        out, m = sanitize_outbound(s, kinds=_SECRET_KINDS) if s else (s, {})
+        if m:
+            mapping.update(m)
+            n += len(m)
+        return out
+
+    return _mask_value(tools, _san), mapping, n
 
 
 def reconstitute_inbound(text: str, mapping: dict[str, str]) -> str:
@@ -300,7 +323,7 @@ def assert_no_leak(sanitized: str, mapping: dict[str, str]) -> list[str]:
 _PH_KIND = re.compile(r"__BIFROST_([A-Z]+)_\d+__")
 
 
-def outbound_leak_report(messages: list[dict], mapping: dict[str, str]) -> dict:
+def outbound_leak_report(messages: list[dict], mapping: dict[str, str], tools=None) -> dict:
     """The leak invariant over the WHOLE outbound payload, as COUNTS ONLY -- it never returns a
     value, so the report itself can be logged. 2026-10-12, CEREMONY 114.
 
@@ -311,17 +334,62 @@ def outbound_leak_report(messages: list[dict], mapping: dict[str, str]) -> dict:
       residual  per kind, how many distinct credential-shaped tokens remain anywhere,
                 including ones the gate never saw because they sat only in an unwalked field.
     {"leaked": 0, "residual": {}} means clean."""
-    if not messages:
+    if not messages and not tools:
         return {"leaked": 0, "residual": {}}
+    # rc5: the report scans each STRING in the payload (messages and tool definitions), not the JSON
+    # serialisation -- a scan over escaped JSON reads `\"` and `\n` as text and both invents and hides
+    # matches. The leaked check still runs over the serialised whole.
     try:
-        payload = json.dumps(messages, ensure_ascii=False, default=str)
+        payload = json.dumps([messages, tools], ensure_ascii=False, default=str)
     except Exception:  # noqa: BLE001 -- a report must never break a dispatch
-        payload = str(messages)
+        payload = str(messages) + str(tools)
+    strings: list[str] = []
+    _collect_strings(messages, strings)
+    _collect_strings(tools, strings)
     leaked = len(assert_no_leak(payload, mapping))
-    _, rmap = sanitize_outbound(payload, kinds=_SECRET_KINDS)
     residual: dict[str, int] = {}
-    for ph in rmap:
-        m = _PH_KIND.fullmatch(ph)
-        kind = m.group(1) if m else "UNKNOWN"
-        residual[kind] = residual.get(kind, 0) + 1
+    seen: set[str] = set()
+    for text in strings:
+        _, rmap = sanitize_outbound(text, kinds=_SECRET_KINDS)
+        for ph, orig in rmap.items():
+            if orig in seen:
+                continue
+            seen.add(orig)
+            m = _PH_KIND.fullmatch(ph)
+            kind = m.group(1) if m else "UNKNOWN"
+            residual[kind] = residual.get(kind, 0) + 1
     return {"leaked": leaked, "residual": residual}
+
+
+def _collect_strings(value, out: list[str], depth: int = 0) -> None:
+    """Every string in a JSON-like value, dict keys included (the leak check reads what the mask skips)."""
+    if depth > 32 or value is None:
+        return
+    if isinstance(value, str):
+        out.append(value)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(k, str):
+                out.append(k)
+            _collect_strings(v, out, depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            _collect_strings(v, out, depth + 1)
+
+
+def leak_enforce_enabled() -> bool:
+    """BIFROST_EGRESS_LEAK_ENFORCE -- default "1" since v1.1.0 (refuse); "0" logs only. Read per call."""
+    import os
+    return os.environ.get("BIFROST_EGRESS_LEAK_ENFORCE", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def gate_cloud_payload(messages, tools=None, where: str = "dispatch"):
+    """THE outbound gate for any cloud-bound payload: mask credentials in messages AND tool definitions,
+    then run the leak report over both; with enforcement on (the default) raise EgressLeakRefused when
+    anything credential-shaped is still there. Returns (messages, tools, num_masked, report)."""
+    messages, mmap, n1 = sanitize_messages_secrets(messages)
+    tools, tmap, n2 = sanitize_tools_secrets(tools)
+    report = outbound_leak_report(messages, {**mmap, **tmap}, tools=tools)
+    if (report["leaked"] or report["residual"]) and leak_enforce_enabled():
+        raise EgressLeakRefused(list(report["residual"]) or ["LEAKED"])
+    return messages, tools, n1 + n2, report

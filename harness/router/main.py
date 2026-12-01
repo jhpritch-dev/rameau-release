@@ -203,6 +203,28 @@ def _tier_declared_cloud(tier_value: str) -> bool:
     return False
 
 
+def _leak_hold(messages, tools=None) -> str | None:
+    """v1.1.0 (rc5, review 4): with BIFROST_EGRESS_LEAK_ENFORCE on (the default), a request whose cloud
+    payload would still carry a credential AFTER the mask is held like private material, so it is decided
+    before dispatch and answered with the hold's 503 -- not discovered at a cloud tier. Returns
+    "leak:<KINDS>" or None. dispatch_to_tier refuses the same payload again (egress_guard.gate_cloud_payload)."""
+    if not egress_guard.leak_enforce_enabled():
+        return None
+    try:
+        egress_guard.gate_cloud_payload(messages, tools)
+    except egress_guard.EgressLeakRefused as e:
+        return "leak:" + ",".join(e.kinds)
+    except Exception:  # noqa: BLE001 -- an unreadable payload fails closed
+        return "leak:SCAN_ERROR"
+    return None
+
+
+def _decide_hold(messages, source, egress_header, tools=None) -> str | None:
+    """The hold decision every path uses: privacy_filter.egress_decision, then the leak prediction."""
+    return (privacy_filter.egress_decision(messages, source, egress_header, tools=tools)
+            or _leak_hold(messages, tools))
+
+
 def _egress_hold_503(band, hold: str) -> JSONResponse:
     """v1.1-rc4 (review 3, S4): THE response for a held request with no local tier left -- one shape on
     every path, the image's: 503, error.code EGRESS_HOLD_NO_LOCAL_TIER. It used to be a bare string
@@ -790,9 +812,11 @@ async def lifespan(app: FastAPI):
     log.info("BIFROST Router shutting down")
 
 
+from version import ROUTER_VERSION  # noqa: E402 -- v1.1.0: the one version literal (version.py)
+
 app = FastAPI(
     title="BIFROST Complexity Router",
-    version="1.1.0",   # the one version literal here: set_info and /health read app.version
+    version=ROUTER_VERSION,   # set_info, /health and GET / read app.version
     # FastAPI 0.132.0 made Content-Type checking strict: a JSON body with no valid
     # Content-Type header is rejected 422. Verified against 0.141.1 --
     #   strict=True  no-CT -> 422 | strict=False no-CT -> 200.
@@ -1363,11 +1387,9 @@ def _clean_reasoning(value, max_tokens=None):
 # day ever = 46 requests) is ~20x under the cap.
 _FREE_BUDGET_ENFORCE = os.getenv("BIFROST_FREE_BUDGET_ENFORCE", "0") == "1"
 
-# CEREMONY 114 (2026-10-12): the outbound leak check is ALWAYS computed and logged. Refusing a cloud
-# dispatch on it is opt-in, the same shape as the free-tier budget above: a new failure path on a live
-# request path is the bigger risk until the log has shown what it would refuse. Turning it on is a
-# behavior change (c3), so it is John's call, not a casual env edit.
-_EGRESS_LEAK_ENFORCE = os.getenv("BIFROST_EGRESS_LEAK_ENFORCE", "0") == "1"
+# CEREMONY 114 (2026-10-12): the outbound leak check is ALWAYS computed and logged. v1.1.0 (rc5, review 4):
+# refusing on it is ON by default -- BIFROST_EGRESS_LEAK_ENFORCE=0 turns it back into a log line. Read per
+# call (egress_guard.leak_enforce_enabled), so a change takes effect without a restart.
 
 
 def _tool_gate_breach_response(e: Exception, used_loop: bool, tier, request_id: str):
@@ -1420,24 +1442,25 @@ async def dispatch_to_tier(
     # v1.1-rc4: _cloud_tier (3-*, escalation_only, or a cloud machine/type in fleet_config) -- the one
     # definition every hold gate uses; this gate alone keyed on the 3- prefix.
     if _cloud_tier(tier.value):
-        messages, _leak_map, _n_masked = egress_guard.sanitize_messages_secrets(messages)
+        # rc5 (review 4, S1): one gate masks every string of the messages AND the tool definitions, then
+        # runs the CEREMONY 114 leak report (counts only) over both; with BIFROST_EGRESS_LEAK_ENFORCE on --
+        # the default -- anything credential-shaped still present raises EgressLeakRefused, which the
+        # cascade turns into the hold's 503 instead of sending it.
+        try:
+            messages, tools, _n_masked, _leak = egress_guard.gate_cloud_payload(messages, tools)
+        except egress_guard.EgressLeakRefused as _lr:
+            log.error(f"EGRESS_LEAK_CHECK: tier={tier.value} refused ({','.join(_lr.kinds)}; enforce=on)")
+            raise
         if _n_masked:
             log.warning(
                 f"EGRESS_GATE: masked {_n_masked} credential(s) before cloud tier={tier.value} "
                 f"(request would have leaked a secret to the cloud)"
             )
-        # CEREMONY 114 (2026-10-12): the leak invariant, called for the first time --
-        # egress_guard.assert_no_leak had zero call sites while its docstring said main.py asserted
-        # on it. The report covers the WHOLE outbound list, including fields the gate does not walk,
-        # and carries counts only, so logging it cannot leak a value.
-        _leak = egress_guard.outbound_leak_report(messages, _leak_map)
         if _leak["leaked"] or _leak["residual"]:
             log.error(
                 f"EGRESS_LEAK_CHECK: tier={tier.value} leaked={_leak['leaked']} "
-                f"residual={_leak['residual']} (counts only; enforce={_EGRESS_LEAK_ENFORCE})"
+                f"residual={_leak['residual']} (counts only; enforce=off)"
             )
-            if _EGRESS_LEAK_ENFORCE:
-                raise RuntimeError("egress leak check: credential-shaped content outside the masked fields")
 
         # v420 FREE-TIER BUDGET. OpenRouter's free endpoints are capped per ACCOUNT --
         # ~20 req/min and ~1,000 req/day shared across EVERY :free model -- so the five
@@ -2046,7 +2069,7 @@ async def anthropic_messages(request: Request):
         _m_ua = request.headers.get("User-Agent", "").strip()
         _m_tok = re.sub(r"[^a-z0-9._-]", "", _m_ua.split("/")[0].strip().lower())[:24]
         _m_src = ("ua:" + _m_tok) if _m_tok else "unlabeled"
-    _m_hold = privacy_filter.egress_decision(messages, _m_src, request.headers.get("X-Bifrost-Egress"),
+    _m_hold = _decide_hold(messages, _m_src, privacy_filter.egress_header(request.headers),
                                              tools=_anth_tools)
     if _m_hold:
         _pre_n = len(cascade)
@@ -2117,6 +2140,8 @@ async def anthropic_messages(request: Request):
                     )
                 except Exception as e:
                     last_error = e
+                    if isinstance(e, egress_guard.EgressLeakRefused):
+                        continue          # refused before sending (rc5): not a cloud failure
                     # CIRCUIT-BREAKER: cloud unreachable at establishment -> count toward trip.
                     if egress_guard.is_cloud_tier_value(tier.value):
                         egress_guard.CLOUD_BREAKER.record_failure()
@@ -2159,6 +2184,11 @@ async def anthropic_messages(request: Request):
                     yield format_anthropic_sse({"type": "error", "error": {"type": "api_error", "message": str(e)}})
                 return
 
+            if isinstance(last_error, egress_guard.EgressLeakRefused):
+                yield format_anthropic_sse({"type": "error", "error": {
+                    "type": "api_error", "code": "EGRESS_HOLD_NO_LOCAL_TIER", "hold": "leak",
+                    "message": "this request may not leave the machine (leak)"}})
+                return
             yield format_anthropic_sse({"type": "error", "error": {"type": "api_error", "message": f"all tiers failed: {last_error}"}})
 
         return StreamingResponse(
@@ -2174,6 +2204,7 @@ async def anthropic_messages(request: Request):
 
     else:
         last_error = None
+        _m_leak = None
         for tier in cascade:
             try:
                 openai_response = await dispatch_to_tier(
@@ -2194,6 +2225,9 @@ async def anthropic_messages(request: Request):
                     egress_guard.CLOUD_BREAKER.record_success()
                 return resp
             except Exception as e:
+                if isinstance(e, egress_guard.EgressLeakRefused):
+                    _m_leak = e           # refused before sending (rc5): not a cloud failure
+                    continue
                 last_error = e
                 # CIRCUIT-BREAKER: count sustained cloud failures toward tripping.
                 if egress_guard.is_cloud_tier_value(tier.value):
@@ -2201,6 +2235,8 @@ async def anthropic_messages(request: Request):
                 log.warning(f"ANTHROPIC_COMPAT escalate: tier={tier.value} failed ({type(e).__name__}: {e})")
                 continue
 
+        if _m_leak is not None:
+            return _egress_hold_503_anthropic(band, "leak:" + ",".join(_m_leak.kinds))
         log.error(f"ANTHROPIC_COMPAT all tiers failed: {last_error}")
         resp = JSONResponse(
             {"error": {"type": "api_error", "message": f"all tiers failed: {last_error}"}},
@@ -2395,8 +2431,8 @@ async def chat_completions(request: Request):
         _ap_preserve_thinking = bool(body.get("preserve_thinking", False))
         # v1.1-rc3 (review 2, SF1): AUTOPILOT returned before any egress decision was made, so neither
         # X-Bifrost-Egress: local nor private material held it. Decided here and carried into the graph.
-        _ap_hold = privacy_filter.egress_decision(
-            messages, _source, request.headers.get("X-Bifrost-Egress"), tools=tools)
+        _ap_hold = _decide_hold(
+            messages, _source, privacy_filter.egress_header(request.headers), tools=tools)
         _ap_t_start = _time.time()
         # v100 -- synthetic routing_decisions row for AUTOPILOT (bypasses NPU classifier).
         try:
@@ -2816,14 +2852,26 @@ async def chat_completions(request: Request):
         # v1.1-rc3 (review 2, B-1): _cloud_tier (3-* OR escalation_only), the definition every other gate
         # uses -- this check alone used the narrower 3-* test.
         if _cloud_tier(_tier_override.value) and (
-                privacy_filter.directive(request.headers.get("X-Bifrost-Egress")) != "cloud"):
-            _c171_hold = privacy_filter.egress_decision(
-                messages, _source, request.headers.get("X-Bifrost-Egress"), tools=tools)
+                privacy_filter.directive(privacy_filter.egress_header(request.headers)) != "cloud"):
+            _c171_hold = _decide_hold(
+                messages, _source, privacy_filter.egress_header(request.headers), tools=tools)
             if _c171_hold:
                 band = classification.band
                 cascade = [t for t in get_cascade(band) if not _cloud_tier(t.value)]
                 log.info(f"C171 EGRESS_HOLD {_c171_hold}: direct address to {_tier_override.value} "
                          f"rerouted local; band={band.value} source={_source} local_tiers={len(cascade)}")
+                if not cascade:
+                    _record_declared_failure("REFUSED", "refused_egress_hold", [_tier_override.value], band.value)
+                    return _egress_hold_503(band, _c171_hold)
+        elif _cloud_tier(_tier_override.value):
+            # v1.1.0 (rc5): `X-Bifrost-Egress: cloud` on a direct cloud address skips the FILTER, never the
+            # leak check -- a credential the mask cannot remove is held here like private material.
+            _c171_hold = _leak_hold(messages, tools)
+            if _c171_hold:
+                band = classification.band
+                cascade = [t for t in get_cascade(band) if not _cloud_tier(t.value)]
+                log.info(f"C171 EGRESS_HOLD {_c171_hold}: direct address to {_tier_override.value} "
+                         f"rerouted local (cloud directive; leak check); local_tiers={len(cascade)}")
                 if not cascade:
                     _record_declared_failure("REFUSED", "refused_egress_hold", [_tier_override.value], band.value)
                     return _egress_hold_503(band, _c171_hold)
@@ -2833,8 +2881,8 @@ async def chat_completions(request: Request):
             # rebuild or extend the cascade (the tool reroute below, PIPELINE/FANOUT/TWO_PASS), or a
             # held request addressed to a local tier is carried onto a cloud tier by one of them.
             # X-Bifrost-Egress: cloud has no meaning for a local address and is ignored here.
-            _c171_hold = privacy_filter.egress_decision(
-                messages, _source, request.headers.get("X-Bifrost-Egress"), tools=tools)
+            _c171_hold = _decide_hold(
+                messages, _source, privacy_filter.egress_header(request.headers), tools=tools)
     else:
         band = classification.band
         _raw_cascade = get_cascade(band)
@@ -2893,8 +2941,8 @@ async def chat_completions(request: Request):
     # A direct address (_tier_override) is decided above (C171); its hold is carried into telemetry here.
     _egress_hold = _c171_hold
     if _tier_override is None:
-        _egress_hold = privacy_filter.egress_decision(
-            messages, _source, request.headers.get("X-Bifrost-Egress"), tools=tools)
+        _egress_hold = _decide_hold(
+            messages, _source, privacy_filter.egress_header(request.headers), tools=tools)
         if _egress_hold:
             _pre_n = len(cascade)
             # _cloud_tier (3-* OR escalation_only), the same definition /v1/messages and C171 use (v1.1-rc2)
@@ -2927,9 +2975,11 @@ async def chat_completions(request: Request):
             log.info(f"TOOL_REROUTE: no tool-capable tier in band={band.value} (orig={_orig_primary}) -> 503")
             _record_declared_failure("REFUSED", "refused_no_tool_tier",
                                      [_orig_primary] if _orig_primary else [], band.value)
-            _body = {"error": "no_tool_capable_tier", "band": band.value}
             if _egress_hold:
-                _body["hold"] = _egress_hold.split(":")[0]
+                # v1.1.0 (rc5, review 4 NIT): a HELD request answers with the hold's one shape -- what is
+                # missing is a local tier that can use tools, and the reason it may not go further is the hold
+                return _egress_hold_503(band, _egress_hold)
+            _body = {"error": "no_tool_capable_tier", "band": band.value}
             return JSONResponse(status_code=503, content=_body)
         if _tool_reroute:
             request.state.bifrost_tool_reroute = _tool_reroute
@@ -3218,8 +3268,8 @@ async def chat_completions(request: Request):
             # carry an address or a credential the prompt did not. Decide again on the enriched text --
             # a newly held request loses its cloud tiers here, before any strategy reads the cascade.
             if not _egress_hold:
-                _egress_hold = privacy_filter.egress_decision(
-                    messages, _source, request.headers.get("X-Bifrost-Egress"), tools=tools)
+                _egress_hold = _decide_hold(
+                    messages, _source, privacy_filter.egress_header(request.headers), tools=tools)
                 if _egress_hold:
                     _pre_n = len(cascade)
                     cascade = [t for t in cascade if not _cloud_tier(t.value)]
@@ -3533,6 +3583,7 @@ async def chat_completions(request: Request):
 
     # --- INTERACTIVE strategy ---
     last_error = None
+    _leak_refused = None   # rc5: an EgressLeakRefused from a cloud tier (nothing was sent)
     # C179 (R83, John 2026-11-21: "threshold as an env var like SERVE_BANDS"). A streaming
     # request whose tools array exceeds BIFROST_STREAM_COLLAPSE_TOOLS_BYTES is dispatched
     # upstream NON-streaming and its one completion is re-emitted as SSE at the return below.
@@ -3578,6 +3629,7 @@ async def chat_completions(request: Request):
                                                      # "igor" keeps the pre-step-0 behavior
                                                      # for X-Tool-Loop: true.
                     raise_on_backend_error=True,  # Pattern 2 (2026-09-11): a backend failure that survives the loop's own recovery raises ToolLoopBackendError; the except below hops to the next cascade tier.
+                    egress_hold=_egress_hold,     # v1.1.0 (rc5, review 4 S5): a held request never searches the web
                 )
             else:
                 result = await dispatch_to_tier(
@@ -3852,6 +3904,11 @@ async def chat_completions(request: Request):
             _breach_resp = _tool_gate_breach_response(e, _used_loop, tier, _request_id)
             if _breach_resp is not None:
                 return _breach_resp
+            if isinstance(e, egress_guard.EgressLeakRefused):
+                # v1.1.0 (rc5): refused before anything was sent -- not a cloud failure. A local tier
+                # later in the cascade may still answer; if none does, the answer is the hold's 503.
+                _leak_refused = e
+                continue
             last_error = e
             # CIRCUIT-BREAKER: count sustained cloud failures toward tripping.
             if egress_guard.is_cloud_tier_value(tier.value):
@@ -3871,6 +3928,9 @@ async def chat_completions(request: Request):
             ))
             continue
 
+    if _leak_refused is not None:
+        _record_declared_failure("REFUSED", "refused_egress_hold", [t.value for t in cascade], band.value)
+        return _egress_hold_503(band, "leak:" + ",".join(_leak_refused.kinds))
     log.error(f"FAILED: All tiers exhausted for band={band.value}. Last error: {last_error}")
     _record_declared_failure("ERROR", "failed", [t.value for t in cascade], band.value)
     # v117: surface AIR_GAPPED state so callers can distinguish "cloud cascade was disabled" from "everything failed"
@@ -4400,7 +4460,7 @@ BIFROST_AGENT_CARD = {
     "name": "bifrost",
     "description": "Air-gapped on-premises AI orchestrator. Multi-tier cascade across NPU/GPU/CPU local fleet with optional cloud escalation, gated by air-gap mode (env BIFROST_AIR_GAPPED at boot, POST /airgap at runtime).",
     "url": f"{_A2A_PUBLIC_URL}/a2a/v1/",
-    "version": "1.0",
+    "version": ROUTER_VERSION,
     "provider": {
         "organization": "BIFROST",
         "url": _A2A_PUBLIC_URL,
@@ -4445,7 +4505,7 @@ async def _a2a_message_send(params: dict, request: Request) -> dict:
     # the inner request is held even if the inner decision were to differ.
     _fwd = privacy_filter.forward_headers(request.headers)
     _src = (request.headers.get("X-Bifrost-Source") or "").strip().lower()
-    if privacy_filter.egress_decision(chat_body["messages"], _src, request.headers.get("X-Bifrost-Egress")):
+    if _decide_hold(chat_body["messages"], _src, privacy_filter.egress_header(request.headers)):
         _fwd["X-Bifrost-Egress"] = "local"
     client = request.app.state.http_client
     resp = await client.post(
@@ -5253,9 +5313,9 @@ async def autopilot_submit(request: Request):
     # v1.1-rc3 (review 2, SF1): the same egress decision chat_completions makes. The submit endpoint
     # carries the caller's X-Bifrost-Source and X-Bifrost-Egress headers like any other request.
     _sub_src = request.headers.get("X-Bifrost-Source", "").strip().lower() or "autopilot-submit"
-    _sub_hold = privacy_filter.egress_decision(
+    _sub_hold = _decide_hold(
         messages if messages else [{"role": "user", "content": prompt}],
-        _sub_src, request.headers.get("X-Bifrost-Egress"))
+        _sub_src, privacy_filter.egress_header(request.headers))
 
     graph_id = str(_uuid.uuid4())
     with _AUTOPILOT_JOBS_LOCK:

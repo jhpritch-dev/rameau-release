@@ -5,11 +5,14 @@ in front of several locally hosted models of different sizes, classifies each in
 request, and routes it to the smallest tier that can answer it -- falling through a cascade
 when a tier is unavailable.
 
-**Status: pre-release, and the source has landed.** Three build contexts now exist --
+**Status: v1.1.0 is the first tagged release.** There was no tagged 1.0: "v1.0" in these
+documents means the untagged `main` before v1.1, and "v0.1" names the assembly scope in
+RELEASE-SCOPE.md that the source landed under. Three build contexts exist --
 `services/router/` (18 tracked files, 17 of them in the image: its test directory is
 dockerignored), `services/portal/` (28) and `services/shell-mcp/` (2) -- alongside the test
-harness under `harness/`. See [RELEASE-SCOPE.md](RELEASE-SCOPE.md) for what v0.1 does and
-does not contain, and why the repository was assembled in this order.
+harness under `harness/`. See [RELEASE-SCOPE.md](RELEASE-SCOPE.md) for what that scope does
+and does not contain, and why the repository was assembled in this order, and
+[RELEASE-NOTES-v1.1.md](RELEASE-NOTES-v1.1.md) for what v1.1.0 adds and changes.
 
 **All three images build.** This sentence replaces "neither image has yet been observed to
 build", which was true when it was written and is the kind of claim this file retires by
@@ -257,8 +260,9 @@ the source lands -- see the deployment section below for what that means today.
 
 ## What needs development
 
-**The repository is at step 1 of 6** of the assembly order in RELEASE-SCOPE.md. Step 1,
-scaffolding, is done. The remaining five:
+**Where the assembly order stands.** RELEASE-SCOPE.md marks each of its six steps itself
+(steps 1-4 done, step 5 substantially done) -- read it there, not here. The list below was
+written when only step 1 was done and is kept as the record of what the remaining steps were:
 
 2. **The allowlist.** An explicit, mechanically generated list of which paths from the
    private archive enter this tree. The census of 2026-10-27 selected **282 of 7,009 source
@@ -467,6 +471,19 @@ answer is **503** with `error.code` **`EGRESS_HOLD_NO_LOCAL_TIER`** -- the same 
 A caller can force the same hold with the header `X-Bifrost-Egress: local`. **Any value other than
 exactly `cloud`** (case and surrounding spaces ignored) is read as `local` -- `Local`,
 `local, cloud`, `local-only` or a typo all hold, so a directive the router cannot read fails closed.
+The router reads **every** `X-Bifrost-Egress` field of a request: sent twice, the header is
+`cloud` only if both fields say `cloud`, in either order.
+
+**The leak check (on by default).** Independently of the filter, the router refuses to send a
+cloud tier a payload that still carries a credential (the credential rows of the table below:
+`SECRET`, `KEYVALUE`, `AUTHHEADER`, `BEARER`, `PEM`, `DBURL`, `JWT`, `HEXSECRET`). In the
+published source that is whatever is left **after** the mask, so in practice a credential the
+mask could not reach (a credential used as a JSON key, for example); in the image, which has no
+mask, it is any credential at all -- so an exempt source or `BIFROST_PRIVACY_FILTER=off` lets
+private context (paths, addresses, terms) out, never a key. A refused request is held like any
+other: served locally, or **503 `EGRESS_HOLD_NO_LOCAL_TIER`** with `hold: leak`. The check runs
+before routing and again at the dispatch point. `BIFROST_EGRESS_LEAK_ENFORCE=0` turns refusal
+back into a log line.
 
 #### Where the hold is tested
 
@@ -487,9 +504,12 @@ stage, a fan-out candidate or an AUTOPILOT leg. Each mode that can legitimately 
 control cell that must reach it when nothing is held. Other tests cover: `/autopilot/submit`;
 AUTOPILOT legs on paid and free cloud tiers, including the leg tool loop
 (`BIFROST_LEG_TOOL_LOOP=1`); knowledge-base enrichment that adds private text after the prompt
-was checked (the request is decided again on the enriched text); web search
-(`X-Web-Search: true`), which a held request never runs; and the final check before dispatch,
-which removes any cloud tier that reached a held cascade and logs it as a routing bug.
+was checked (the request is decided again on the enriched text); web search, which a held request
+never runs -- neither the enrichment search (`X-Web-Search: true`) nor the `web_search` tool of
+the server-side tool loop (`X-Tool-Loop`, and AUTOPILOT legs that use it); the leak check, at the
+decision and at the dispatch point, on chat, `/v1/messages`, the TWO_PASS review and AUTOPILOT
+legs; repeated `X-Bifrost-Egress` fields; and the final check before dispatch, which removes any
+cloud tier that reached a held cascade and logs it as a routing bug.
 
 **Not covered by a test, so best effort:** streaming responses (`"stream": true` -- they take the
 same routing code, but no test drives them through the matrix), `/v1/completions` (served by a
@@ -504,39 +524,45 @@ requests; they set their own headers.
 
 #### What the filter catches
 
-Each row has a test in `harness/router/tests/test_rc4_review3_fixes.py`,
-`test_rc3_review2_fixes.py` or `test_privacy_filter_rc2.py`.
+Each row has a test in `harness/router/tests/test_rc5_review4_fixes.py`,
+`test_rc4_review3_fixes.py`, `test_rc3_review2_fixes.py` or `test_privacy_filter_rc2.py`.
 
 | kind | catches | does not hold (documentation stand-ins, code) |
 |---|---|---|
-| `SECRET` | provider keys: `sk-ant-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`, legacy `sk-`, `github_pat_`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `glpat-`, `AIza...`, `hf_...`, `sk_live_`/`sk_test_`/`rk_live_`, `xoxb-`/`xoxp-`/..., `AKIA`/`ASIA` key ids | |
-| `KEYVALUE` | an assignment to a key that ENDS in a credential word, with a literal value: `password`, `DB_PASSWORD`, `POSTGRES_PASSWORD:`, `passphrase`, `client_secret`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `"api-key": "..."` | `max_tokens=4096`, `token_type: bearer`, `password_policy: ...`, `secret_name: ...`, masked (`********`), placeholders (`password=password`, `changeme`), templates (`${X}`, `{{x}}`, `<your-token>`), references and code (`os.environ[...]`, `cfg.secret`, `useToken()`, `API_KEY`), `pwd: /var/www` |
+| `SECRET` | provider keys: `sk-ant-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`, `sk-None-`, legacy `sk-`, `github_pat_`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `glpat-`, `AIza...`, `hf_...`, `sk_live_`/`sk_test_`/`rk_live_`, `xoxb-`/`xoxp-`/..., `AKIA`/`ASIA` key ids | |
+| `KEYVALUE` | an assignment (`=`, `:` or `=>`) to a key that ENDS in a credential word, with a literal value of two characters or more: `password`, `DB_PASSWORD`, `DB_PASS`, `MYSQL_PWD`, `POSTGRES_PASSWORD:`, `passphrase`, `client_secret`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `"api-key": "..."`; camelCase keys (`clientSecret`, `accessToken`, `dbPassword`, `apiToken`, `openaiApiKey`); glued keys (`PGPASSWORD`, `apikey`); PHP/Ruby `'password' => '...'`; a long command-line flag with its value (`--password X`, `--token=X`, `--api-key "X"`). Short values count: `password=admin`, `MYSQL_ROOT_PASSWORD=pw`, `password=1234` | `max_tokens=4096`, `max_token=4096`, `token_type: bearer`, `password_policy: ...`, `secret_name: ...`, `bypass=1`, prose (`password: my dog` -- with `:` and no quotes the value must be the whole rest of the line), form and schema words (`Password: required`, `secrets: inherit`), a short number for a non-password word (`token=42`), masked (`********`), placeholders (`password=password`, `changeme`, `your_password_here`), templates (`${X}`, `{{x}}`, `<your-token>`), references and code (`os.environ[...]`, `cfg.secret`, `useToken()`, `API_KEY`, `password == x`), `pwd: /var/www`; short flags (`-p`) |
 | `AUTHHEADER`, `BEARER` | `Authorization: Basic|Bearer|Token ...`, a bare `Bearer <token>` | |
 | `PEM` | private key blocks: RSA, EC, OPENSSH, PKCS#8, encrypted, PGP | |
 | `DBURL` | a password in the user-info part of a connection URL (postgres, mysql, redis, ...) | a `${DB_PASSWORD}`-style template in that position |
 | `JWT`, `HEXSECRET` | a JSON Web Token; a bare hex run of 41+ characters | a 40-character git SHA, a `sha256:`-labelled digest |
-| `PRIVIP`, `CGNAT`, `PRIVIP6` | RFC 1918, link-local `169.254/16`, CGNAT `100.64/10`, IPv6 unique-local with a host part | a four-part version pinned with `==` or written with a leading `v`; a bare IPv6 prefix with no host part |
-| `INTERNALHOST` | hosts on private DNS suffixes: `*.internal`, `*.local`, `*.lan`, `*.corp`, `*.intranet`, `*.home.arpa` | code: the suffix word used as a call or in an attribute chain (Python's thread-local helper, an object attribute) |
-| `WINPATH`, `NIXPATH`, `UNCPATH` | `C:\Users\<name>\...` (either slash, any case), `/home/<name>`, `/Users/<name>`, `\\host\share` | placeholder users: `user`, `username`, `you`, `me`, `Public`, `Shared` |
-| `EMAIL` | an e-mail address | reserved example domains (`example.com`/`.org`/`.net`, `.example`, `.test`, `.invalid`, `.localhost`), `@users.noreply.github.com`, `git@host:org/repo.git` |
+| `PRIVIP`, `CGNAT`, `PRIVIP6` | RFC 1918, link-local `169.254/16`, CGNAT `100.64/10`, IPv6 unique-local with a host part -- also inside a tag (`<host>ADDR</host>`), in angle brackets (`<ADDR>`), after a shell redirect (`>ADDR`) or an underscore (`host_ADDR`) | a four-part version pinned with `==`/`>=`/`~=`, bounded by `<` or `>` against a package name (`pkg<ADDR`, where ADDR is a four-part number), or written with a leading `v`; a bare IPv6 prefix with no host part |
+| `INTERNALHOST` | hosts on private DNS suffixes: `*.internal`, `*.local`, `*.lan`, `*.corp`, `*.intranet`, `*.home.arpa` -- including in a URL, as an `ssh`/`curl` target and in prose, whatever the first label (`app` or `config` followed by a private suffix) | code: the suffix word used as a call or in an attribute chain (Python's thread-local helper, an object attribute), and a dotted name starting with a common code name (`self`, `app`, `config`, `ctx`, ...) when it is assigned, called, subscripted, or is the right-hand side of an assignment or a call argument |
+| `WINPATH`, `NIXPATH`, `UNCPATH` | `C:\Users\<name>\...` (either slash, any case, and with doubled backslashes as pasted from JSON or a Python string), `/home/<name>`, `/Users/<name>`, `\\host\share` (also doubled) | placeholder users: `user`, `username`, `you`, `me`, `Public`, `Shared`; the default account of a CI runner or a stock cloud image (`runner`, `ubuntu`, `ec2-user`, `vagrant`, `circleci`, `travis`) |
+| `EMAIL` | an e-mail address | reserved example domains (`example.com`/`.org`/`.net`, `.example`, `.test`, `.invalid`, `.localhost`), `@users.noreply.github.com`, `git@host:org/repo.git`, the user part of a URL (`ssh://git@host/org/repo`) |
 | `TERM` | any word in `BIFROST_PRIVACY_TERMS` | |
 | `SCAN_ERROR` | a message the scanner cannot read | |
 
-**Known misses** (pinned by `test_known_misses_are_what_the_readme_says`): a home-relative path
-(`~/notes/...`), a path under `/root/`, a Windows path outside `\Users\` (`D:\Projects\...`) --
-none of these names a person, and holding them would 503 ordinary shell questions; and an unquoted
-literal shaped like an identifier (`DB_PASSWORD=my_pass_1`), which reads as code. Put such values
-in `BIFROST_PRIVACY_TERMS` if they matter to you. **Known false positives**: an address on a
-domain the filter cannot tell from a real one (`foo@bar.baz`), a four-part version written
-without `==`, and container or cluster addresses (Docker's and Kubernetes' default ranges), which
-are private addresses.
+**Known misses** (pinned by `test_known_misses_are_what_the_readme_says` and
+`test_rc5_known_misses`): a home-relative path (`~/notes/...`), a path under `/root/`, a Windows
+path outside `\Users\` (`D:\Projects\...`) -- none of these names a person, and holding them
+would 503 ordinary shell questions; an unquoted literal shaped like an identifier
+(`DB_PASSWORD=my_pass_1`), which reads as code; a bare 32-character hex key with no label (an MD5
+or a UUID without dashes looks the same -- a labelled one, `api_key=...`, holds); a password in a
+connection URL that itself contains `/`; a short command-line flag (`mysql -p...`); and a
+credential in a sentence with no assignment ("the password is hunter2"). Put such values in
+`BIFROST_PRIVACY_TERMS` if they matter to you. **Known false positives**: an address on a domain
+the filter cannot tell from a real one (`foo@bar.baz`), a four-part version written without an
+operator or a `v`, container or cluster addresses (Docker's and Kubernetes' default ranges), which
+are private addresses, and a pagination cursor named like a token (`nextPageToken: "CAoQAA"`).
 
 The published source also MASKS the credential kinds (`SECRET`, `KEYVALUE` values, `AUTHHEADER`,
 `BEARER`, `PEM`, `DBURL` passwords, `JWT`, `HEXSECRET`) in every request it does send to a cloud
-tier -- the same definitions the hold uses (`egress_shapes.py`), so the mask is never narrower
-than the hold. That matters when a request is allowed out by `X-Bifrost-Egress: cloud`, an exempt
-source, or `BIFROST_PRIVACY_FILTER=off`. The image has no mask: with the filter on, a credential
-holds the request instead.
+tier -- the same definitions the hold uses (`egress_shapes.py`), in every string the hold reads:
+content of any shape, nested tool results, tool-call arguments as a string or an object, message
+`name`, and the tool definitions. So the mask is never narrower than the hold, and the leak check
+refuses whatever is left. That matters when a request is allowed out by `X-Bifrost-Egress: cloud`,
+an exempt source, or `BIFROST_PRIVACY_FILTER=off`. The image has no mask: a credential holds the
+request instead (with the leak check on, even for an exempt source or with the filter off).
 
 > **Read this before upgrading.** In the default `WORKSHOP` mode the image's COMPLEX and
 > FRONTIER cascades contain **only** a cloud tier (`3-claude`). So in those bands a held request
@@ -548,7 +574,8 @@ holds the request instead.
 |---|---|---|
 | `BIFROST_PRIVACY_FILTER` | `off` disables the filter (the header still works) | on |
 | `BIFROST_PRIVACY_TERMS` | comma list of your own private words (hostnames, user and project names), matched case-insensitively as whole words | unset (none) |
-| `BIFROST_PRIVACY_EXEMPT_SOURCES` | comma list of `X-Bifrost-Source` values the filter skips | unset (none exempt) |
+| `BIFROST_PRIVACY_EXEMPT_SOURCES` | comma list of `X-Bifrost-Source` values the filter skips (the leak check still applies) | unset (none exempt) |
+| `BIFROST_EGRESS_LEAK_ENFORCE` | `0` turns the leak check's refusal into a log line | `1` (refuse) |
 
 Put your terms in the deployment environment, not in a file in this repository. The filter reads
 every string anywhere in a message -- content of any shape, nested tool results, tool-call
@@ -564,8 +591,8 @@ a convenience for trusted callers on a network you control, not a security bound
 The published source also honours `X-Bifrost-Egress: cloud` on a request that names a cloud tier
 **directly** -- with `X-Tier-Override` or with a model alias for a cloud tier: it skips the filter
 for that one request ("I mean it"); the mask above still applies. It is just as unauthenticated as
-the other headers. On any other request `cloud` means "no directive" and the filter decides. The
-image does not implement it.
+the other headers, and it does not skip the mask or the leak check. On any other request `cloud`
+means "no directive" and the filter decides. The image does not implement it.
 
 **What counts as a cloud tier.** The published source: a `3-*` tier, one flagged
 `escalation_only`, or one whose `fleet_config.json` entry says `machine: "cloud"` or a hosted
@@ -579,13 +606,13 @@ A request may carry `"thinking": true` or `"thinking": false`. Only a JSON boole
 tier opts in by adding `"thinking": True` (the model can reason; off unless the caller asks)
 or `"thinking": False` (always off) to its `TIER_BACKENDS` entry in `config.py`. A request
 that sends a think value goes to ollama's native `/api/chat`, because the OpenAI-compatible
-endpoint ignores the field. Tiers without the key behave exactly as in v1.0, unless the caller
+endpoint ignores the field. Tiers without the key behave exactly as before v1.1, unless the caller
 sends an explicit `"thinking": false`.
 
 On that native path only: if a reasoning model spends its whole reply on thinking and then
 stops, that text is returned as the answer, the same way with and without streaming, and never
 when the model was cut off by the token limit. A request that sends no thinking value to a tier
-that declares none still takes the v1.0 `/v1` path, where this promotion does not happen. No
+that declares none still takes the pre-1.1 `/v1` path, where this promotion does not happen. No
 tier in the shipped `config.py` declares `thinking`, so out of the box promotion applies only to
 requests that send the field.
 
@@ -603,9 +630,10 @@ On the native path a message whose `content` is a list of parts is converted to 
 dropped, since ollama cannot fetch it), and `finish_reason` is `length` when ollama reports a
 token-limit stop and `stop` otherwise.
 
-### Upgrading from 1.0
+### Upgrading from an untagged `main` checkout (pre-1.1)
 
-Read this before you deploy v1.1 over a v1.0 install. Three behaviours change with no new
+v1.1.0 is the first tagged release; there is no tagged 1.0. If you deployed an earlier checkout of
+`main` -- "v1.0" in these notes -- read this first. Four behaviours change with no new
 configuration:
 
 1. **COMPLEX requests now go to Claude, a paid tier, in three modes.** In the image's
@@ -626,11 +654,23 @@ configuration:
    local" above for what counts and for the three ways to keep those callers working.
 3. **TWO_PASS replies end with the backend's real `finish_reason`** (`length` when the draft or
    the review hit `max_tokens`) instead of always `stop`.
+4. **A credential is never sent to a cloud tier** (the leak check, on by default). In the image
+   that includes requests from an exempt source and requests with the filter off; in the published
+   source, credentials are masked and anything left is refused. Set `BIFROST_EGRESS_LEAK_ENFORCE=0`
+   to log instead of refuse.
 
-In the published source, also: a request that names a tier directly (alias or `X-Tier-Override`)
-no longer takes TWO_PASS, which used to replace the named tier with its own draft tier and a
-cloud reviewer, and `bifrost-gemini` is no longer advertised (naming it is a 400
-`model_not_found`; `X-Tier-Override: 3-gemini` is a 400 `tier_retired`).
+In the published source (`harness/router/`), also:
+
+- **The same move to paid Claude.** Its COMPLEX TWO_PASS reviewer (`review_prompts.py`) moves from
+  Gemini to Claude (paid), and its `CLOUD_PLUS` and `CLOUD_ONLY` COMPLEX cascades (`config.py`)
+  no longer start with `3-gemini`: they begin with the next tier already listed, `3-synthesis`,
+  then `3-coder-super`. A source deployment that relied on Gemini for COMPLEX reviews needs
+  `ANTHROPIC_API_KEY`, or `3-gemini` restored in `fleet_config.json`, `config.py`'s cascades and
+  `review_prompts.py`'s `BAND_PROVIDER_MAP`.
+- A request that names a tier directly (alias or `X-Tier-Override`) no longer takes TWO_PASS, which
+  used to replace the named tier with its own draft tier and a cloud reviewer.
+- `bifrost-gemini` is no longer advertised (naming it is a 400 `model_not_found`;
+  `X-Tier-Override: 3-gemini` is a 400 `tier_retired`).
 
 ### What you need
 
@@ -856,5 +896,5 @@ or they are not quoted.
 
 ## Contributing
 
-Not open for contributions until v0.1 is tagged. [SECURITY.md](SECURITY.md) describes how to
+Not open for contributions yet. [SECURITY.md](SECURITY.md) describes how to
 report a vulnerability, which is in scope now.

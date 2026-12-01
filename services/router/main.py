@@ -181,6 +181,14 @@ def get_cascade(band: ComplexityBand) -> list[Tier]:
     return table.get(band, [])
 
 
+class EgressLeakRefused(RuntimeError):
+    """A cloud dispatch refused by the leak check; nothing was sent. `kinds` names what was seen."""
+
+    def __init__(self, kinds):
+        self.kinds = sorted(kinds) or ["UNKNOWN"]
+        super().__init__("egress leak check refused a cloud send (%s)" % ",".join(self.kinds))
+
+
 def is_cloud_tier(tier: Tier) -> bool:
     """A tier whose backend is not a local ollama instance sends the prompt off the machine."""
     return TIER_BACKENDS.get(tier, {}).get("type") != "ollama"
@@ -239,6 +247,13 @@ async def dispatch_to_tier(
     """Dispatch a request to a specific tier's backend."""
     backend = TIER_BACKENDS[tier]
     backend_type = backend["type"]
+
+    # The last word before a cloud send (v1.1.0): with the leak check on (the default), a payload that
+    # still carries a credential is refused here even if a path above forgot to hold it.
+    if is_cloud_tier(tier) and privacy_filter.leak_enforce_enabled():
+        _creds = privacy_filter.credential_kinds(messages)
+        if _creds:
+            raise EgressLeakRefused(_creds)
 
     if backend_type == "ollama":
         return await ollama_chat_completion(
@@ -410,8 +425,16 @@ async def chat_completions(request: Request):
     egress_hold = privacy_filter.egress_decision(
         messages,
         request.headers.get("X-Bifrost-Source", ""),
-        request.headers.get("X-Bifrost-Egress"),
+        privacy_filter.egress_header(request.headers),   # every header field (v1.1.0, review 4 S2)
     )
+    # LEAK CHECK (v1.1.0, on by default; BIFROST_EGRESS_LEAK_ENFORCE=0 turns it off). This image has no
+    # outbound mask, so a CREDENTIAL in the payload is held even when the filter would let the request
+    # out -- an exempt source, or BIFROST_PRIVACY_FILTER=off. Exemptions cover private context (paths,
+    # addresses, terms), never a key.
+    if not egress_hold and privacy_filter.leak_enforce_enabled():
+        _creds = privacy_filter.credential_kinds(messages)
+        if _creds:
+            egress_hold = "leak:" + ",".join(_creds)
     if egress_hold:
         _pre_n = len(cascade)
         cascade = [t for t in cascade if not is_cloud_tier(t)]

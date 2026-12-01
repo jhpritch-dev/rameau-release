@@ -13,9 +13,12 @@ output said so.
 WHAT IS REFUSED (v1.1-rc3, review 2 SF7 -- rc2 covered loopback ports 11434-11438 only):
   * a loopback address (127.0.0.0/8, ::1, ::ffff:127.0.0.1, localhost, 0.0.0.0) on any port below
     32768 -- every service a router config names lives there (ollama 11434-11438, llama-server
-    8003, n8n 5678, the KB 8091, ...). Ports at or above 32768 are the OS's EPHEMERAL range, which
-    is what asyncio's own self-pipe (socket.socketpair on Windows) and any test server bound to
-    port 0 use, so they stay allowed.
+    8003, n8n 5678, the KB 8091, ...).
+  * v1.1.0 (rc5, review 4 NIT): a loopback address on a port at or above 32768 too, UNLESS a socket
+    in THIS process is listening on it. That range is the OS's ephemeral range, which asyncio's own
+    self-pipe (socket.socketpair on Windows) and any in-process test server bound to port 0 use --
+    both listen in this process, so they still connect; a service another process runs on a high
+    port (a developer's model server on 50000, say) is refused.
   * a private, carrier-grade-NAT, link-local or unique-local address, and this machine's own
     host name and addresses, on ANY port -- a LAN service is never a legitimate test target.
 Anything else (public names, `*.invalid`, which never resolve) is left alone.
@@ -36,6 +39,7 @@ EPHEMERAL_FLOOR = 32768
 LOCAL_NAMES = {"localhost", "ip6-localhost", "ip6-loopback", "0.0.0.0", "::"}
 _CGNAT = ipaddress.ip_network("100.64.0.0/10")  # rameau-scan: allow cgnat-literal -- the range the guard refuses
 _OWN: set = set()          # this machine's host name(s) and addresses, filled by install()
+_LISTENING: set = set()    # loopback ports a socket in THIS process listens on (filled by listen())
 
 
 class LocalServiceRefused(ConnectionRefusedError):
@@ -79,7 +83,9 @@ def _check(host, port):
     kind = _classify(host)
     if kind is None:
         return
-    if kind == "loopback" and (port is None or port == 0 or port >= EPHEMERAL_FLOOR):
+    if kind == "loopback" and (port is None or port == 0):
+        return
+    if kind == "loopback" and port >= EPHEMERAL_FLOOR and port in _LISTENING:
         return
     raise LocalServiceRefused(
         "netguard: test tried to connect to %s:%s (a %s service). Stub the backend call or point "
@@ -116,6 +122,15 @@ def install():
         return
     _OWN.update(_own_addresses())        # read BEFORE patching getaddrinfo
     _connect, _connect_ex, _gai = socket.socket.connect, socket.socket.connect_ex, socket.getaddrinfo
+    _listen = socket.socket.listen
+
+    def listen(self, *a):
+        r = _listen(self, *a)
+        try:
+            _LISTENING.add(int(self.getsockname()[1]))
+        except (OSError, TypeError, ValueError, IndexError):
+            pass
+        return r
 
     def connect(self, address):
         _addr(address)
@@ -130,6 +145,7 @@ def install():
         return _gai(host, port, *a, **k)
 
     socket.socket.connect = connect
+    socket.socket.listen = listen
     socket.socket.connect_ex = connect_ex
     socket.getaddrinfo = getaddrinfo
 

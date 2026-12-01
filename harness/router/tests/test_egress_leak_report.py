@@ -183,6 +183,13 @@ def test_main_calls_the_report_in_the_cloud_branch_after_the_gate():
                                          or "'_cloud_tier'" in ast.dump(node.test)):
             calls = [ast.dump(c.func) for c in ast.walk(ast.Module(body=node.body, type_ignores=[]))
                      if isinstance(c, ast.Call)]
+            # v1.1.0 (rc5): the branch calls egress_guard.gate_cloud_payload, which runs the mask and THEN
+            # the report (checked on gate_cloud_payload's own body below)
+            if any("gate_cloud_payload" in c for c in calls):
+                g = next(n for n in ast.walk(ast.parse(open(os.path.join(os.path.dirname(os.path.dirname(
+                    os.path.abspath(__file__))), "egress_guard.py"), encoding="utf-8").read()))
+                    if isinstance(n, ast.FunctionDef) and n.name == "gate_cloud_payload")
+                calls = [ast.dump(c.func) for c in ast.walk(g) if isinstance(c, ast.Call)]
             gate_i = next((i for i, c in enumerate(calls) if "sanitize_messages_secrets" in c), None)
             rep_i = next((i for i, c in enumerate(calls) if "outbound_leak_report" in c), None)
             assert gate_i is not None, "the cloud branch no longer calls the gate"

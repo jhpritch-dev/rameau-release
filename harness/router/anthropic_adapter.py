@@ -25,7 +25,9 @@ from shared.resolver import resolve
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("bifrost.adapter")
 
-app = FastAPI(title="BIFROST Anthropic Adapter", version="1.0.0")
+from version import ROUTER_VERSION  # noqa: E402 -- v1.1.0: one version for the router and its adapter
+
+app = FastAPI(title="BIFROST Anthropic Adapter", version=ROUTER_VERSION)
 
 ROUTER_URL = resolve("router_chat")
 
@@ -185,10 +187,9 @@ async def messages(request: Request):
         fwd_headers["X-Complexity-Hint"] = hint
     # v1.1-rc4 (review 3, B1 family): the adapter re-sends the request to the router; the caller's
     # privacy directive and source label must travel with it, or X-Bifrost-Egress: local is lost here.
-    for _h in ("X-Bifrost-Egress", "X-Bifrost-Source"):
-        _v = request.headers.get(_h)
-        if _v:
-            fwd_headers[_h] = _v
+    # v1.1.0 (rc5, review 4 S2): EVERY X-Bifrost-Egress field, not the first (privacy_filter.forward_headers).
+    import privacy_filter as _pf
+    fwd_headers.update(_pf.forward_headers(request.headers))
 
     log.info(f"ADAPTER: model={model} stream={stream} messages={len(oai_messages)}")
 
@@ -252,7 +253,7 @@ async def health():
 async def root():
     return {
         "service": "BIFROST Anthropic Adapter",
-        "version": "1.0.0",
+        "version": ROUTER_VERSION,
         "endpoints": ["/v1/messages", "/health"],
         "router": ROUTER_URL,
     }

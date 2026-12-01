@@ -70,7 +70,7 @@ TIER_BACKENDS = {
     Tier.T1A_HEARTH: {
         "type": "ollama",
         "model": "qwen2.5-coder:7b-ctx4k",
-        "base_url": "http://192.168.x.4:11434",
+        "base_url": "http://ollama.example.invalid:11434",
     },
     Tier.T1A_INSTRUCT: {
         "type": "ollama",
@@ -207,7 +207,7 @@ class RouterSettings(BaseModel):
     default_strategy: RoutingStrategy = RoutingStrategy.INTERACTIVE
 
     # Broadcaster endpoint (for dynamic mode updates)
-    broadcaster_url: Optional[str] = "http://192.168.x.4:8090"
+    broadcaster_url: Optional[str] = "http://broadcaster.example.invalid:8090"
 
     # Anthropic API (Tier 3-Claude — future)
     anthropic_api_key: Optional[str] = None

@@ -27,7 +27,7 @@ _TOKEN_END = r"(?![A-Za-z0-9_\-])"
 SECRET = re.compile(
     _TOKEN_START + r"(?:"
     r"sk-ant-[A-Za-z0-9_\-]{20,}"                       # Anthropic
-    r"|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,}"   # OpenAI project / service-account / admin
+    r"|sk-(?:proj|svcacct|admin|None)-[A-Za-z0-9_\-]{20,}"  # OpenAI project / service-account / admin / no-project
     r"|sk-[A-Za-z0-9]{16,}"                              # OpenAI legacy
     r"|github_pat_[A-Za-z0-9_]{22,}"                     # GitHub fine-grained PAT
     r"|gh[pousr]_[A-Za-z0-9]{20,}"                       # GitHub classic tokens
@@ -55,27 +55,74 @@ JWT = re.compile(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z
                  r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])")
 
 # ---- credential-shaped assignments -----------------------------------------------------------------
-# The KEY ends in a credential word, with any prefix of identifier parts joined by _ . or -:
-#   password, DB_PASSWORD, POSTGRES_PASSWORD, client_secret, passphrase, GITHUB_TOKEN, OPENAI_API_KEY,
-#   AWS_SECRET_ACCESS_KEY, stripe.secret_key, "api-key".
-# It must END in the word -- password_policy, max_tokens, token_type, secret_name are not credentials.
-_KEY_WORD = (r"(?:password|passwd|passphrase|pwd|secret|token|credentials?|api[_\-]?key|apikey"
-             r"|(?:access|secret|private|signing|encryption|master|client|account|service)[_\-]?key"
-             r"|auth[_\-]?token)")
+# The KEY ends in a credential word (rc5, review 4, B1). Decided by _key_is_credential, not by the regex,
+# because the rule needs case: a camelCase key ends in a word that starts with a capital.
+#   separated   password, DB_PASSWORD, POSTGRES_PASSWORD, client_secret, GITHUB_TOKEN, OPENAI_API_KEY,
+#               AWS_SECRET_ACCESS_KEY, stripe.secret_key, "api-key", DB_PASS, MYSQL_PWD
+#   camelCase   clientSecret, accessToken, dbPassword, apiToken, openaiApiKey, HTTPToken
+#   glued       PGPASSWORD, pgpassword (only the long words: password / passwd / passphrase), apikey,
+#               accesstoken, authtoken, clientsecret
+# It must END in the word -- password_policy, max_tokens, token_type, secret_name, bypass are not
+# credentials -- and a counter (max_token, token_limit) is never one.
+# Separators: `=`, `:`, and `=>` (PHP / Ruby hashes: 'password' => '...').
 KEYVALUE = re.compile(
-    r"(?i)(?<![A-Za-z0-9_.\-])(?P<key>(?:[A-Za-z0-9]+[_.\-])*" + _KEY_WORD + r")"
-    r"[\"']?\s*[:=]\s*"
+    r"(?<![A-Za-z0-9_.\-])(?P<key>[A-Za-z0-9][A-Za-z0-9_.\-]*)"
+    r"[\"']?\s*(?P<sep>=>|[:=])\s*"
     r"(?P<val>\"[^\"\r\n]*\"|'[^'\r\n]*'|\$\{[^}\r\n]*\}|\{\{[^}\r\n]*\}\}|\{[^{}\s]*\}|[^\s\"',;)\]}]+)")
+# A command-line flag: `mysql --password X`, `--token=X`, `--api-key "X"`. Never a short flag (-p is too
+# ambiguous to read as a credential).
+CLIFLAG = re.compile(
+    r"(?i)(?<![\w\-])--(?!no-)(?P<key>(?:[a-z0-9]+-)*(?:password|passwd|passphrase|pass|token|secret"
+    r"|api-?key|access-key|secret-key|auth-token))(?:=|[ \t]+)"
+    r"(?P<val>\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s\"']+)")
+
+_KEY_WORDS = frozenset({"password", "passwd", "passphrase", "pwd", "pass", "secret", "token", "credential",
+                        "credentials", "apikey"})
+_KEY_QUALIFIERS = frozenset({"api", "access", "secret", "private", "signing", "encryption", "master",
+                             "client", "account", "service", "auth"})
+_KEY_GLUED = frozenset({"apikey", "apitoken", "accesstoken", "authtoken", "secretkey", "accesskey",
+                        "privatekey", "clientsecret", "refreshtoken", "idtoken", "bearertoken"})
+_KEY_COUNTERS = frozenset({"max", "min", "num", "count", "limit", "limits", "budget", "len", "length",
+                           "size", "per", "total"})
+_CAMEL = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+
+
+def _key_words(key: str) -> list[str]:
+    """`openaiApiKey` -> [openai, api, key]; `DB_PASSWORD` -> [db, password]; `PGPASSWORD` -> [pgpassword]."""
+    parts = [p for p in re.split(r"[_.\-]+", key) if p]
+    if not parts:
+        return []
+    return [w.lower() for w in parts[:-1]] + [w.lower() for w in _CAMEL.findall(parts[-1])]
+
+
+def _key_is_credential(key: str) -> bool:
+    words = _key_words(key)
+    if not words or _KEY_COUNTERS.intersection(words):
+        return False
+    last, prev = words[-1], (words[-2] if len(words) > 1 else "")
+    if last in _KEY_WORDS:
+        return True
+    if last == "key" and prev in _KEY_QUALIFIERS:
+        return True
+    if last in _KEY_GLUED:
+        return True
+    return last.endswith(("password", "passwd", "passphrase"))
+
 
 # A value that is a TEMPLATE or a REFERENCE, not a literal: ${X}, {{x}}, {x}, <your-token>, %X%,
 # $X / $env:X (an environment variable -- upper-case by convention, so $ecretPass still counts).
 _KV_TEMPLATE = re.compile(r"^(?:\$\{[^}\s]*\}|\{\{[^}]*\}\}|\{[A-Za-z_][\w.\-]*\}|<[^<>\s][^<>]*>"
                           r"|%[A-Za-z_]\w*%|\$(?:env:)?[A-Z_][A-Z0-9_]*|\$env:[A-Za-z_]\w*)$")
-# A value that is MASKED or a stand-in: ********, xxxxxx, <redacted>, changeme, and the words people
-# type as a placeholder (password=password, token=example).
-_KV_MASKED = re.compile(r"(?i)^(?:[*x\u2022.\-_#]+|\[?redacted\]?|<redacted>|changeme|change-me|placeholder"
+# A value that is MASKED or a stand-in: ********, xxxxxx, <redacted>, changeme, the words people type as a
+# placeholder (password=password, token=example), and the schema words of a form or a config reference
+# (Password: required, secrets: inherit).
+_KV_MASKED = re.compile(r"(?i)^(?:[*x•….\-_#]+|\[?redacted\]?|<redacted>|changeme|change-me|placeholder"
                         r"|none|null|nil|true|false|undefined|password|passwd|secret|token|example|dummy"
-                        r"|sample|notasecret|not-a-secret)$")
+                        r"|sample|notasecret|not-a-secret|required|optional|string|str|text|hidden|yes|no|ok"
+                        r"|n/a|na|tbd|todo|inherit|empty|blank|unset|auto|default|any|bool|boolean|int|integer"
+                        r"|number|object"
+                        r"|(?:your|my)[-_]?(?:own[-_]?)?(?:password|passwd|pass|secret|token|api[-_]?key|key"
+                        r"|pw|pwd)(?:[-_]?here)?|your[-_ ].+)$")
 # Code: a call, a subscript, or an attribute of a well-known configuration namespace.
 _KV_CALL = re.compile(r"^[A-Za-z_][\w.]*\s*[(\[]")
 _KV_NAMESPACE = re.compile(r"(?i)^(?:self|this|cls|os|env|environ|process|config|cfg|conf|settings|secrets"
@@ -84,25 +131,68 @@ _KV_NAMESPACE = re.compile(r"(?i)^(?:self|this|cls|os|env|environ|process|config
 # A bare identifier with an underscore (access_token, API_KEY) is a variable or constant reference.
 # Known miss, documented: an UNQUOTED literal password that is shaped like one (my_pass_1) passes.
 _KV_IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]*$")
+# After a `key: value` with an unquoted value, what may follow on the same line for the value to be the
+# WHOLE value (YAML, a header, a JSON-ish object) rather than the first word of prose ("password: my dog").
+_KV_LINE_END = re.compile(r"^[ \t]*(?:$|[,;}\])]|#|//)")
 
 
-def keyvalue_is_credential(m: re.Match) -> bool:
-    """True if a KEYVALUE match carries a credential-like LITERAL. Literal values count; masked values,
-    placeholders, templates, references and code do not. A numeric literal counts (a PIN, a one-time code)."""
-    key = m.group("key").lower()
-    raw = m.group("val")
-    quoted = raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2
-    val = (raw[1:-1] if quoted else raw).strip()
-    if len(val) < 6 or val.startswith("__BIFROST_"):
+def _literal_is_credential(key: str, val: str, quoted: bool) -> bool:
+    if len(val) < 2 or val.startswith(("__BIFROST_", "=")):
         return False
     if _KV_TEMPLATE.match(val) or _KV_MASKED.match(val):
         return False
-    if key.endswith("pwd") and re.match(r"^(?:[/~]|[A-Za-z]:[\\/])", val):
+    words = _key_words(key)
+    if words and words[-1] == "pwd" and re.match(r"^(?:[/~]|[A-Za-z]:[\\/])", val):
         return False          # `pwd: /var/www` -- a shell's working directory, not a password
+    if val.isdigit() and len(val) < 6 and not (words and words[-1] in (
+            "password", "passwd", "passphrase", "pwd", "pass") or (words and words[-1].endswith("password"))):
+        return False          # token=42 is a count; password=1234 is a PIN
     if not quoted:
         if _KV_CALL.match(val) or _KV_NAMESPACE.match(val) or _KV_IDENTIFIER.match(val):
             return False      # code: useToken(), os.environ["PW"], cfg.secret, access_token, API_KEY
+        if val.startswith("{") and ('"' in val or ":" in val):
+            return False      # an object literal, not a value
     return True
+
+
+def keyvalue_is_credential(m: re.Match) -> bool:
+    """True if a KEYVALUE match is a credential: the key ends in a credential word and the value is a
+    LITERAL (two characters or more). Masked values, placeholders, templates, references and code do not
+    count. With `key: value` and no quotes, the value must be the whole rest of the line -- `password: my
+    dog` is a sentence, `password: hunter2` is a credential."""
+    key = m.group("key")
+    if not _key_is_credential(key):
+        return False
+    raw = m.group("val")
+    quoted = raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2
+    val = (raw[1:-1] if quoted else raw).strip()
+    if not quoted and m.group("sep") == ":":
+        rest = m.string[m.end():].split("\n", 1)[0]
+        if not _KV_LINE_END.match(rest):
+            return False
+    return _literal_is_credential(key, val, quoted)
+
+
+def cliflag_is_credential(m: re.Match) -> bool:
+    raw = m.group("val")
+    quoted = raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2
+    val = (raw[1:-1] if quoted else raw).strip()
+    if val.startswith("-"):
+        return False          # the next flag, not a value
+    return _literal_is_credential(m.group("key"), val, quoted)
+
+
+# A passphrase is several words by design ("correct horse battery staple"), so for a key ending in
+# `passphrase` the value is the whole rest of the line -- the mask takes all of it.
+PASSPHRASE = re.compile(r"(?i)(?<![A-Za-z0-9_.\-])(?P<key>[A-Za-z0-9_.\-]*?passphrase)"
+                        r"[\"']?\s*(?:=>|[:=])\s*(?P<val>[^\r\n]*[^\s\r\n])")
+
+
+def passphrase_is_credential(m: re.Match) -> bool:
+    raw = m.group("val").strip().rstrip(",;")
+    quoted = raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2
+    val = (raw[1:-1] if quoted else raw).strip()
+    return _literal_is_credential(m.group("key"), val, True)
 
 
 def _dburl_is_credential(m: re.Match) -> bool:
@@ -119,7 +209,9 @@ CREDENTIAL_SHAPES: list[tuple[str, re.Pattern, str | None, object]] = [
     ("BEARER", BEARER, None, None),
     ("DBURL", DBURL, "pw", _dburl_is_credential),
     ("JWT", JWT, None, None),
+    ("KEYVALUE", PASSPHRASE, "val", passphrase_is_credential),
     ("KEYVALUE", KEYVALUE, "val", keyvalue_is_credential),
+    ("KEYVALUE", CLIFLAG, "val", cliflag_is_credential),
 ]
 
 CREDENTIAL_KINDS = frozenset(k for k, _, _, _ in CREDENTIAL_SHAPES)

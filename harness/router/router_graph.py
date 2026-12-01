@@ -39,7 +39,7 @@ _TIER_MAP: dict[str, Tier] = {
     "2":           Tier.T2,
     "2.5":         Tier.T2_5,
     "3-claude":    Tier.T3_CLAUDE,
-    "3-gemini":    Tier.T3_GEMINI,
+    # 3-gemini retired in v1.1: no name maps to it (rc5)
     "3-groq":      Tier.T3_FAST,
 }
 
