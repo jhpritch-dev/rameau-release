@@ -272,7 +272,6 @@ _TIER_SEMAPHORES: dict[str, threading.Semaphore] = {
     "1a-overflow":_SEM_VEGA8,
     "npu":        threading.Semaphore(2),  # Forge NPU
     "3-claude":   threading.Semaphore(2),
-    "3-gemini":   threading.Semaphore(2),
     "3-fast":     threading.Semaphore(2),
     "n8n-ops":    threading.Semaphore(4),  # n8n handles its own concurrency
 }

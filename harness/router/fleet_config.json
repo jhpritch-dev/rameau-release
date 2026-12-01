@@ -193,31 +193,6 @@
       ]
     },
     {
-      "tier": "3-gemini",
-      "machine": "cloud",
-      "type": "openai_compat",
-      "provider": "gemini",
-      "base_url": null,
-      "active_model": "gemini-2.5-flash",
-      "num_ctx": 131072,
-      "escalation_only": true,
-      "capabilities": {
-        "thinking": false,
-        "vision": false,
-        "tool_use": true,
-        "profiles": [
-          "coding",
-          "general",
-          "research"
-        ]
-      },
-      "_profile_affinity": [
-        "reasoning",
-        "complex",
-        "vision"
-      ]
-    },
-    {
       "tier": "3-fast",
       "machine": "cloud",
       "type": "openai_compat",

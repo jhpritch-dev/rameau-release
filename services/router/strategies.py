@@ -6,7 +6,7 @@ Streams local draft to the user, then runs a confidence gate:
   - LOW confidence  → stream cloud review after separator
 
 Provider selection by band (when review triggers):
-  COMPLEX   → Gemini (deep context)  
+  COMPLEX   → Claude (3-gemini retired in v1.1)  
   FRONTIER  → Claude (compliance, frontier reasoning)
 
 Floor: TWO_PASS only activates on COMPLEX+ bands. MODERATE stays
