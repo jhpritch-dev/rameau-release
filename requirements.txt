@@ -36,6 +36,10 @@ langgraph==1.2.21                      # [unmeasured]  router_graph.py, subtask_
                                        #   NOT optional: main.py imports autopilot_graph at module
                                        #   scope, so the router does not import without this.
 nest-asyncio==1.6.0                    # [unmeasured]  subtask_graph.py calls nest_asyncio.apply() at import
+langsmith==0.14.9                      # [measured 2026-12-01]  NOT imported here: pulled in by langgraph ->
+                                       #   langchain-core. Unpinned, a fresh install resolved 0.16.3, whose
+                                       #   models do not build under the frozen pydantic==2.8.2 and test
+                                       #   collection died (NameError: FeedbackConfigSchema). 0.14.9: 2326 collected.
 
 # tomllib is standard library from 3.11 and bifrost_gates.py prefers it; tomli is only the
 # `< 3.11` fallback branch. The environment marker is what keeps it off the 3.11 image --
