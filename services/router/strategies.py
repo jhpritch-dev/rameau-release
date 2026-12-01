@@ -39,6 +39,27 @@ log = logging.getLogger("bifrost.two_pass")
 PASS_SEPARATOR = "\n\n---\n\n"
 
 
+def sse_finish_reason(line: str) -> str | None:
+    """The finish_reason carried by one SSE line, or None (no choices, not JSON, [DONE]).
+
+    TWO_PASS used to end every reply with finish_reason "stop", so a draft or review cut off
+    at max_tokens ("length") reached the client as a complete answer. The backend's own
+    value is now forwarded; "stop" stays the fallback when a backend sends none.
+    """
+    if not line.startswith("data: "):
+        return None
+    data = line[len("data: "):].strip()
+    if not data or data == "[DONE]":
+        return None
+    try:
+        obj = json.loads(data)
+        choices = obj.get("choices") or []
+        fr = choices[0].get("finish_reason") if choices else None
+    except (ValueError, AttributeError, IndexError, TypeError):
+        return None
+    return fr if isinstance(fr, str) and fr else None
+
+
 def make_sse_chunk(content: str, finish_reason: str | None = None) -> str:
     """Build an OpenAI-format SSE data line."""
     delta = {"content": content} if content else {}
@@ -167,6 +188,8 @@ async def two_pass_stream(
     # Emit pass 1 header
     yield make_sse_chunk(f"📝 **Local Draft** ({local_tier.value}):\n\n")
 
+    draft_fr = None
+    review_fr = None
     try:
         draft_stream = await asyncio.wait_for(
             ollama_chat_completion(
@@ -180,6 +203,7 @@ async def two_pass_stream(
         )
 
         async for line in draft_stream:
+            draft_fr = sse_finish_reason(line) or draft_fr
             content = extract_content_from_sse(line)
             if content:
                 if draft_first_token is None:
@@ -228,7 +252,7 @@ async def two_pass_stream(
                 f"draft_tier={local_tier.value} review=SKIPPED "
                 f"gate={gate_reason} total={total_ms:.0f}ms"
             )
-            yield make_sse_chunk("", finish_reason="stop")
+            yield make_sse_chunk("", finish_reason=draft_fr or "stop")
             yield "data: [DONE]\n\n"
             return
 
@@ -280,6 +304,7 @@ async def two_pass_stream(
             )
 
         async for line in review_stream:
+            review_fr = sse_finish_reason(line) or review_fr
             content = extract_content_from_sse(line)
             if content:
                 if review_first_token is None:
@@ -305,7 +330,7 @@ async def two_pass_stream(
     )
 
     # Final SSE terminator
-    yield make_sse_chunk("", finish_reason="stop")
+    yield make_sse_chunk("", finish_reason=review_fr or "stop")
     yield "data: [DONE]\n\n"
 
 

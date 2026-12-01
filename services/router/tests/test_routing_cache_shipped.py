@@ -44,6 +44,7 @@ COPIES = [
     ("shared/resolver.py", "services/router/shared/resolver.py"),
     ("harness/router/checks.py", "services/shell-mcp/checks.py"),
     ("harness/router/bifrost_shell_static.py", "services/shell-mcp/bifrost_shell_static.py"),
+    ("harness/router/privacy_filter.py", "services/router/privacy_filter.py"),
 ]
 
 
