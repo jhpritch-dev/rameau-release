@@ -454,6 +454,41 @@ The verdict does not actually depend on that split: one unresolvable literal is 
 fail config load. And the file's variant is settled -- the release derives from the live
 one. See RELEASE-SCOPE.md.
 
+### Keeping private requests local (v1.1)
+
+The router can send a request to a cloud tier, either because the cascade for its band lists
+one or because every local tier before it failed. From v1.1 the router first checks whether
+the request may leave the machine. If the messages carry private material, every cloud tier
+is dropped from the cascade and the request is served locally. Private material means
+credential shapes, private and CGNAT addresses, user home paths, email addresses, PEM keys,
+`password=`-style assignments, or a term from your own list. If no local tier is left, the
+answer is a 503 with code `EGRESS_HOLD_NO_LOCAL_TIER`. The request is never sent to the cloud.
+A caller can force the same hold on any request with the header `X-Bifrost-Egress: local`.
+
+| variable | effect | default |
+|---|---|---|
+| `BIFROST_PRIVACY_FILTER` | `off` disables the filter (the header still works) | on |
+| `BIFROST_PRIVACY_TERMS` | comma list of your own private words (hostnames, user and project names), matched case-insensitively as whole words | unset (none) |
+| `BIFROST_PRIVACY_EXEMPT_SOURCES` | comma list of `X-Bifrost-Source` values the filter skips | unset (none exempt) |
+
+Put your terms in the deployment environment, not in a file in this repository. The filter
+holds; it does not mask. A request it cannot read is held too.
+
+### Thinking control for local reasoning models (v1.1)
+
+A request may carry `"thinking": true` or `"thinking": false`. Only a JSON boolean counts. A
+tier opts in by adding `"thinking": True` (the model can reason; off unless the caller asks)
+or `"thinking": False` (always off) to its `TIER_BACKENDS` entry in `config.py`. A request
+that sends a think value goes to ollama's native `/api/chat`, because the OpenAI-compatible
+endpoint ignores the field. Tiers without the key behave exactly as in v1.0, unless the caller
+sends an explicit `"thinking": false`. If a reasoning model spends its whole reply on thinking
+and then stops, that text is returned as the answer. This happens the same way with and
+without streaming, and never when the model was cut off by the token limit.
+
+| variable | effect | default |
+|---|---|---|
+| `BIFROST_THINK_OMIT_MODELS` | comma list of model-name substrings whose template ignores `think=False`; for these the router's default omits the field (an explicit caller `false` is still sent) | unset (none) |
+
 ### What you need
 
 - Docker with Compose **v2.24 or newer** -- `compose.yaml` uses `env_file: required: false`.
