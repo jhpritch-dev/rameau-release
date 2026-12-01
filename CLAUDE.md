@@ -47,13 +47,10 @@ deletion, is the remediation — so the cheap moment to get this right is before
 git config core.hooksPath tools/git-hooks
 ```
 
-GitHub's push protection, which blocks a credential *before* the object reaches the remote,
-is **not available on this repository while it is private** on the current plan — secret
-scanning returns 422 and rulesets return 403. Both only switch on when the repository goes
-public, which is the inverse of when they are most needed: the private window is exactly
-when the source tree lands.
-
-So CI is the only remote gate, and CI runs *after* the push has landed. The hook in
+GitHub secret scanning and push protection are **enabled** on this repository (since
+2026-12-01, after it went public; while it was private they were unavailable on the plan --
+secret scanning returned 422 and rulesets 403). Push protection blocks only the provider
+token formats GitHub knows, and CI runs *after* the push has landed. The hook in
 `tools/git-hooks/pre-push` restores the block-before-it-leaves property locally. It **fails
 closed**: with gitleaks absent it refuses the push rather than waving it through, because a
 gate that silently disables itself when its tool is missing is worse than no gate — it

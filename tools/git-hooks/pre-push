@@ -3,13 +3,11 @@
 #
 # WHY THIS EXISTS, specifically:
 #
-# GitHub's own push protection would block a credential at the door, before the object
-# reaches the remote. It is NOT available on this repository: secret scanning returns
-# HTTP 422 and rulesets return HTTP 403 while the repository is private on this plan.
-# Both become available when it goes public, which is exactly backwards from when they
-# are most needed -- the private window is when the source tree lands.
-#
-# So the only remote gate is CI, and CI runs AFTER the push has landed. A credential
+# GitHub's own push protection blocks a credential at the door, before the object
+# reaches the remote. It was NOT available while this repository was private (secret
+# scanning returned HTTP 422, rulesets HTTP 403); since 2026-12-01 the repository is
+# public and both secret scanning and push protection are enabled. Push protection only
+# knows provider token formats, though, and CI runs AFTER the push has landed. A credential
 # caught there has already left the machine, and rotation rather than deletion is then
 # the only remediation. This hook restores the "block before it leaves" property locally.
 #
@@ -94,9 +92,9 @@ if ! command -v "$GITLEAKS" >/dev/null 2>&1; then
     say "REFUSING: gitleaks was not found, so this push cannot be checked."
     say "  looked for: $GITLEAKS"
     say ""
-    say "This hook fails closed on purpose. GitHub push protection is unavailable on this"
-    say "repository while it is private, so this is the only gate that runs before the"
-    say "objects leave this machine."
+    say "This hook fails closed on purpose. GitHub push protection only knows provider"
+    say "token formats, so this is the only full gate that runs before the objects leave"
+    say "this machine."
     say ""
     say "Install gitleaks, or point RAMEAU_GITLEAKS at the binary, or override"
     say "deliberately with RAMEAU_SKIP_SECRET_GATE=1."

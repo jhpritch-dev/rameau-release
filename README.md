@@ -239,11 +239,11 @@ credential block in both files was found to be matched against a single path seg
 `backends/.env` and `public/leak.key` reached the context while a block headed "never, under
 any circumstances" said nothing about either. Both now carry `**/`. See `RELEASE-SCOPE.md`.
 
-**`tools/git-hooks/pre-push` -- the fail-closed local secret gate.** GitHub's push
-protection is unavailable while this repository is private on the current plan (secret
-scanning returns 422, rulesets 403), and CI only runs after a push has landed, by which
-point rotation rather than deletion is the remedy. The hook restores the
-block-before-it-leaves property locally. It runs the same generated-canary control, scans
+**`tools/git-hooks/pre-push` -- the fail-closed local secret gate.** GitHub secret scanning
+and push protection are enabled on this repository (since 2026-12-01, when it went public).
+Push protection only knows provider token formats, and CI only runs after a push has landed,
+by which point rotation rather than deletion is the remedy -- so the hook keeps a
+block-before-it-leaves gate locally, with gitleaks' wider rule set. It runs the same generated-canary control, scans
 local history as the gate, and scans the working tree as an **advisory** pass -- advisory
 because `--no-git` also reads untracked and gitignored files, so a local `.env` would
 otherwise refuse every push, and a gate people turn off protects nothing. Install it with
