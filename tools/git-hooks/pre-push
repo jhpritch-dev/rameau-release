@@ -410,4 +410,34 @@ else
     say "advisory: working tree clean too"
 fi
 
+# --- deny-list gate (maintainer-only) ---------------------------------------------------
+# Added in v1.1-rc2 after review finding B1: a maintainer's REAL addresses reached a pull
+# request as "test fixtures", because the private-literal gate above honours the
+# `rameau-scan: allow` marker and these lines carried it. This gate asks a different question
+# -- "is this one of the MAINTAINER'S OWN identifiers?" -- and honours no marker. Its list
+# cannot live in this repository (that would publish it), so it is read from a file named by
+# RAMEAU_DENYLIST or `git config rameau.denylist`. With neither set the scanner prints SKIP:
+# a contributor without the list cannot run it. With one set and unreadable it REFUSES.
+# Scope: every object and commit message this push would send that no remote already has.
+DL_SCANNER="$repo_root/tools/scan_denylist.py"
+_dl_revs=""
+while read -r _dl_lref _dl_lsha _dl_rref _dl_rsha; do
+    [ -n "${_dl_lsha:-}" ] || continue
+    [ "$_dl_lsha" = "0000000000000000000000000000000000000000" ] && continue
+    _dl_revs="$_dl_revs $_dl_lsha"
+done
+if [ -n "$_dl_revs" ]; then
+    _dl_rc=0
+    # shellcheck disable=SC2086  # the revs are hex shas, split on purpose
+    "$_pl_py" "$DL_SCANNER" --root "$repo_root" --history $_dl_revs --exclude-remotes >&2 || _dl_rc=$?
+    if [ "$_dl_rc" -ne 0 ]; then
+        say ""
+        say "REFUSING: the deny-list gate did not pass (status $_dl_rc; 1 = a listed identifier is in"
+        say "what this push sends, 2 = the configured list could not be read). The output above"
+        say "names each file and line without printing the value. Rewrite the commits; a marker"
+        say "cannot exempt a line from this gate."
+        exit 1
+    fi
+fi
+
 exit 0
