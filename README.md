@@ -460,6 +460,28 @@ one. See RELEASE-SCOPE.md.
 
 ### Keeping private requests local (v1.1)
 
+#### What is guaranteed, and what is detection
+
+Read this first; the rest of the section depends on it.
+
+1. **The guarantee is the `local` directive and the offline modes, not detection.** For data that must
+   never leave your machine, send the request with **`X-Bifrost-Egress: local`**, or run the router in an
+   **offline mode**: `WORKSHOP_OFFLINE` (image and published source) or `JARVIS_OFFLINE` (published
+   source), set with `POST /mode {"mode": "WORKSHOP_OFFLINE"}`; the published source also honours
+   `BIFROST_AIR_GAPPED=true`. A request held by the directive, or any request in an offline mode, has no
+   cloud tier in its cascade on the paths listed under "Where the hold is tested" -- that does not depend
+   on recognising what is in it. Tests assert that no offline-mode cascade contains a cloud tier, in both
+   trees (`test_offline_modes_have_no_cloud_tier`, `test_image_offline_mode_has_no_cloud_tier`).
+2. **The privacy filter is best-effort pattern matching.** It recognises the shapes in the table below and
+   misses the ones listed under "Known misses" -- and, like any pattern matcher, formats nobody has listed
+   yet. It keeps a request local when it recognises private material; it cannot promise to recognise all
+   of it.
+3. **The leak check is a second detection layer, not a guarantee.** It refuses a cloud send that still
+   carries a credential the same patterns recognise. A credential neither layer recognises is sent.
+
+If you find a credential format the filter misses, see SECURITY.md ("Reporting a missed credential
+format").
+
 The router can send a request to a cloud tier, either because the cascade for its band lists
 one or because every local tier before it failed. From v1.1 the router first checks whether
 the request may leave the machine. If the messages carry private material (the table below),
@@ -480,8 +502,9 @@ cloud tier a payload that still carries a credential (the credential rows of the
 `SECRET`, `KEYVALUE`, `AUTHHEADER`, `BEARER`, `PEM`, `DBURL`, `JWT`, `HEXSECRET`). In the
 published source that is whatever is left **after** the mask, so in practice a credential the
 mask could not reach (a credential used as a JSON key, for example); in the image, which has no
-mask, it is any credential at all -- so an exempt source or `BIFROST_PRIVACY_FILTER=off` lets
-private context (paths, addresses, terms) out, never a key. A refused request is held like any
+mask, it is any credential the patterns recognise -- so an exempt source or `BIFROST_PRIVACY_FILTER=off`
+lets private context (paths, addresses, terms) out, and a recognised credential is refused; one the
+patterns do not recognise (see Known misses) is sent. A refused request is held like any
 other: served locally, or **503 `EGRESS_HOLD_NO_LOCAL_TIER`** with `hold: leak`. The check runs
 before routing and again at the dispatch point. `BIFROST_EGRESS_LEAK_ENFORCE=0` turns refusal
 back into a log line -- except for a payload nested more than 32 levels deep, which the mask and the
@@ -527,17 +550,20 @@ requests; they set their own headers.
 
 #### What the filter catches
 
-Each row has a test in `harness/router/tests/test_rc6_review5_fixes.py`, `test_rc5_review4_fixes.py`,
+Each row has a test in `harness/router/tests/test_rc7_review6_fixes.py`, `test_rc6_review5_fixes.py`,
+`test_rc5_review4_fixes.py`,
 `test_rc4_review3_fixes.py`, `test_rc3_review2_fixes.py` or `test_privacy_filter_rc2.py`. The credential
 rows are also held to a **false-positive budget**: a corpus of 114 ordinary developer snippets
 (JavaScript, Python, Go, Rust, shell, GitHub Actions and Kubernetes YAML, Dockerfiles, SQL, logs, hashes,
 git output) must produce no hold and no mask change (`FALSE_POSITIVE_CORPUS` in
-`test_rc6_review5_fixes.py`).
+`test_rc6_review5_fixes.py`), and so must a second corpus of 85 snippets written by an independent
+reviewer (`REVIEWER_FALSE_POSITIVES` in `tests/rc7_corpora.py`); that reviewer's 26 realistic
+credential leaks must all hold and be fully masked (`REVIEWER_TRUE_POSITIVES`).
 
 | kind | catches | does not hold (documentation stand-ins, code) |
 |---|---|---|
-| `SECRET` | provider keys: `sk-ant-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`, `sk-None-`, legacy `sk-`, `github_pat_`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `glpat-`, `AIza...`, `hf_...`, `sk_live_`/`sk_test_`/`rk_live_`, `xoxb-`/`xoxp-`/..., `AKIA`/`ASIA` key ids, `sk-or-v1-`, `npm_`, Google `ya29.` access tokens | |
-| `KEYVALUE` | an assignment (`=`, `:` or `=>`) to a key that ENDS in a credential word, with a literal value of two characters or more: `password`, `DB_PASSWORD`, `DB_PASS`, `MYSQL_PWD`, `POSTGRES_PASSWORD:`, `passphrase`, `client_secret`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `"api-key": "..."`; camelCase keys (`clientSecret`, `accessToken`, `dbPassword`, `apiToken`, `openaiApiKey`); glued keys (`PGPASSWORD`, `apikey`); PHP/Ruby `'password' => '...'`; a long command-line flag with its value (`--password X`, `--token=X`, `--api-key "X"`); a JSON pair escaped inside another string (`{\"password\": \"...\"}`). Short values count: `password=admin`, `MYSQL_ROOT_PASSWORD=pw`, `password=1234` | `max_tokens=4096`, `max_token=4096`, `token_type: bearer`, `password_policy: ...`, `secret_name: ...`, `bypass=1`, prose (`password: my dog` -- with `:` and no quotes the value must be the whole rest of the line), form and schema words (`Password: required`, `secrets: inherit`), a short number for a non-password word (`token=42`), masked (`********`), placeholders (`password=password`, `changeme`, `your_password_here`), templates (`${X}`, `${ X }`, `${{ secrets.X }}`, `{{x}}`, `<your-token>`), references and code (`os.environ[...]`, `cfg.secret`, `useToken()`, `env::var(...)`, `API_KEY`, `password == x`, a member access such as `response.token` or `import.meta.env.X`, `await getToken()`, `new Token()`, a shell substitution `$(...)` or backticks (also inside double quotes), a placeholder behind a provider prefix (`sk-xxxxxxxx`), a concatenation `'Bearer ' + t`), SQL placeholders (`$1`, `:token`, `@token`), `${VAR:0:4}`, `pwd: /var/www`; short flags (`-p`) |
+| `SECRET` | provider keys: `sk-ant-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`, `sk-None-`, legacy `sk-`, `github_pat_`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `glpat-`, `AIza...`, `hf_...`, `sk_live_`/`sk_test_`/`rk_live_`, `xoxb-`/`xoxp-`/..., `AKIA`/`ASIA` key ids, `sk-or-v1-`, `npm_`, Google `ya29.` access tokens | a provider prefix over a run of `x`, `X`, `*` or `0` (`sk-xxxxxxxx...`, `ghp_XXXX...`); a provider's own documentation key (AWS's example key id and secret, which end in `EXAMPLE` / `EXAMPLEKEY`; anything containing `EXAMPLE`) |
+| `KEYVALUE` | an assignment (`=`, `:` or `=>`) to a key that ENDS in a credential word, with a literal value of two characters or more: `password`, `DB_PASSWORD`, `DB_PASS`, `MYSQL_PWD`, `POSTGRES_PASSWORD:`, `passphrase`, `client_secret`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `"api-key": "..."`; camelCase keys (`clientSecret`, `accessToken`, `dbPassword`, `apiToken`, `openaiApiKey`); glued keys (`PGPASSWORD`, `apikey`); PHP/Ruby `'password' => '...'`; a long command-line flag with its value (`--password X`, `--token=X`, `--api-key "X"`); a JSON pair escaped inside another string (`{\"password\": \"...\"}`). Short values count: `password=admin`, `MYSQL_ROOT_PASSWORD=pw`, `password=1234`. Also (rc7): a pair inside a nested YAML map (docker-compose `environment:`, a Kubernetes Secret's `stringData:`/`data:`, list-form `- POSTGRES_PASSWORD=...`); a JSON object pair anywhere in a request -- tool-call arguments as an object, an Anthropic `tool_use` input or `tool_result`, a tool schema's `default`/`example`/`examples`/`const` under a credential-named property; Go `:=`; prefixed string literals (`b'...'`, `r"..."`, `f"..."` without a substitution, `@"..."`) and a method called on a literal (`"...".encode()`); a URL query parameter (`?api_key=...`, `&token=...`); a key starting with `_` (`.npmrc` `_authToken=`); a quoted `curl -H 'X-API-Key: ...'`; Dockerfile `ENV KEY value`; `curl -u user:pass`; a `.netrc` `password` after a `machine` line; Docker `config.json` `"auth"` (a base64 blob); XML `<password>...</password>`; PHP `define('DB_PASSWORD', '...')`; SQL `IDENTIFIED BY '...'` / `WITH PASSWORD '...'` | `max_tokens=4096`, `max_token=4096`, `token_type: bearer`, `password_policy: ...`, `secret_name: ...`, `bypass=1`, prose (`password: my dog` -- with `:` and no quotes the value must be the whole rest of the line), form and schema words (`Password: required`, `secrets: inherit`), a short number for a non-password word (`token=42`), masked (`********`), placeholders (`password=password`, `changeme`, `your_password_here`), templates (`${X}`, `${ X }`, `${{ secrets.X }}`, `{{x}}`, `<your-token>`), references and code (`os.environ[...]`, `cfg.secret`, `useToken()`, `env::var(...)`, `API_KEY`, `password == x`, a member access such as `response.token` or `import.meta.env.X`, `await getToken()`, `new Token()`, a shell substitution `$(...)` or backticks (also inside double quotes), a placeholder behind a provider prefix (`sk-xxxxxxxx`), a concatenation `'Bearer ' + t`), SQL placeholders (`$1`, `:token`, `@token`), `${VAR:0:4}`, `pwd: /var/www`; short flags (`-p`); stand-ins (`REPLACE_ME`, `CHANGEME`, `YOUR_API_KEY_HERE`, `insert-your-key-here`); an f-string with a substitution (`f"Bearer {t}"`); `auth:` set to anything but a base64 blob (`auth: true`, `auth: basic`) |
 | `AUTHHEADER`, `BEARER` | `Authorization: Basic|Bearer|Token ...`, a bare `Bearer <token>` | |
 | `PEM` | private key blocks: RSA, EC, OPENSSH, PKCS#8, encrypted, PGP | |
 | `DBURL` | a password in the user-info part of a connection URL (postgres, mysql, redis, ...) | a `${DB_PASSWORD}`-style template in that position |
@@ -554,10 +580,13 @@ git output) must produce no hold and no mask change (`FALSE_POSITIVE_CORPUS` in
 path outside `\Users\` (`D:\Projects\...`) -- none of these names a person, and holding them
 would 503 ordinary shell questions; an unquoted literal shaped like an identifier
 (`DB_PASSWORD=my_pass_1`), which reads as code; a hex key with no credential word before it on its
-line (it looks exactly like a digest -- `api key <hex>` or `api_key=...` holds); a credential written
-with zero-width or full-width characters inside it; a password in a connection URL that itself
-contains `/`; a short command-line flag (`mysql -p...`); and a
-credential in a sentence with no assignment ("the password is hunter2"). Put such values in
+line (it looks exactly like a digest -- `api key <hex>` or `api_key=...` holds); a provider key written with a zero-width or full-width character inside it (an assignment such as `password=...` still holds, whatever its value contains); a password in a connection URL that itself
+contains `/`; a short command-line flag (`mysql -p...`); a
+credential in a sentence with no assignment ("the password is hunter2"); a YAML block scalar
+(`password: |` with the value on the next line); PowerShell `ConvertTo-SecureString "..."`; a
+Java-style setter (`setPassword("...")`); a Python tuple (`('password', '...')`); a `Cookie:` header;
+a Docker `"auth"` value that is not base64; a credential split across two content parts; and `.netrc`
+lines with no `machine` line before them (pinned by `test_rc7_known_misses`). Put such values in
 `BIFROST_PRIVACY_TERMS` if they matter to you. **Known false positives**: an address on a domain
 the filter cannot tell from a real one (`foo@bar.baz`), a four-part version written without an
 operator or a `v`, container or cluster addresses (Docker's and Kubernetes' default ranges), which
@@ -567,8 +596,9 @@ The published source also MASKS the credential kinds (`SECRET`, `KEYVALUE` value
 `BEARER`, `PEM`, `DBURL` passwords, `JWT`, `HEXSECRET`) in every request it does send to a cloud
 tier -- the same definitions the hold uses (`egress_shapes.py`), in every string the hold reads:
 content of any shape, nested tool results, tool-call arguments as a string or an object, message
-`name`, and the tool definitions. So the mask is never narrower than the hold, and the leak check
-refuses whatever is left. That matters when a request is allowed out by `X-Bifrost-Egress: cloud`,
+`name`, and the tool definitions, and (rc7) JSON object pairs, whose value is replaced and key kept.
+Every shape is decided against the original text before anything is replaced. So the mask is never
+narrower than the hold, and the leak check refuses whatever recognised credential is left. That matters when a request is allowed out by `X-Bifrost-Egress: cloud`,
 an exempt source, or `BIFROST_PRIVACY_FILTER=off`. The image has no mask: a credential holds the
 request instead (with the leak check on, even for an exempt source or with the filter off).
 
@@ -655,16 +685,18 @@ configuration:
      (`type: openai_compat`, `provider: gemini`, `model: gemini-2.5-flash`) and put `Tier.T3_GEMINI`
      back at the head of those modes' COMPLEX cascades. It is still treated as a cloud tier, so
      the privacy hold covers it.
-2. **A request carrying private material, or sent with `X-Bifrost-Egress: local`, never reaches
-   a cloud tier.** In `WORKSHOP` the image's COMPLEX and FRONTIER cascades contain only
+2. **A request the filter holds, or sent with `X-Bifrost-Egress: local`, is not sent to a cloud
+   tier** on the tested paths (see "What is guaranteed, and what is detection"). In `WORKSHOP` the image's COMPLEX and FRONTIER cascades contain only
    `3-claude`, so such a request in those bands is answered **503
    `EGRESS_HOLD_NO_LOCAL_TIER`** where v1.0 sent it to the cloud. See "Keeping private requests
    local" above for what counts and for the three ways to keep those callers working.
 3. **TWO_PASS replies end with the backend's real `finish_reason`** (`length` when the draft or
    the review hit `max_tokens`) instead of always `stop`.
-4. **A credential is never sent to a cloud tier** (the leak check, on by default). In the image
-   that includes requests from an exempt source and requests with the filter off; in the published
-   source, credentials are masked and anything left is refused. Set `BIFROST_EGRESS_LEAK_ENFORCE=0`
+4. **A credential the patterns recognise is refused at the cloud boundary** (the leak check, on by
+   default). In the image that includes requests from an exempt source and requests with the filter
+   off; in the published source, recognised credentials are masked and anything recognised that is
+   left is refused. This is detection, not a guarantee: use `X-Bifrost-Egress: local` or an offline
+   mode for data that must not leave. Set `BIFROST_EGRESS_LEAK_ENFORCE=0`
    to log instead of refuse.
 
 In the published source (`harness/router/`), also:

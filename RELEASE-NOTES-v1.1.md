@@ -18,16 +18,17 @@ and one of them moves COMPLEX traffic to a paid tier.
    `services/router/config.py` (`type: openai_compat`, `provider: gemini`,
    `model: gemini-2.5-flash`) and put `Tier.T3_GEMINI` back at the head of those COMPLEX cascades.
    It is still classed as cloud, so the privacy hold covers it.
-2. **A held request never reaches a cloud tier.** A request carrying private material, or sent
-   with `X-Bifrost-Egress: local`, is served locally or refused. In WORKSHOP the image's COMPLEX
+2. **A held request is not sent to a cloud tier** on the tested paths. A request the filter holds, or
+   sent with `X-Bifrost-Egress: local`, is served locally or refused. In WORKSHOP the image's COMPLEX
    and FRONTIER cascades contain only `3-claude`, so a held request in those bands is answered
    **503 `EGRESS_HOLD_NO_LOCAL_TIER`** where v1.0 sent it to the cloud. To keep such callers
    working: add a local tier to those cascades, exempt the caller with
    `BIFROST_PRIVACY_EXEMPT_SOURCES`, or set `BIFROST_PRIVACY_FILTER=off`.
 3. **TWO_PASS replies end with the backend's real `finish_reason`** instead of always `stop`.
-4. **A credential is never sent to a cloud tier** — the leak check, on by default. In the image this
-   covers exempt sources and `BIFROST_PRIVACY_FILTER=off` too; in the published source credentials
-   are masked and anything left is refused. `BIFROST_EGRESS_LEAK_ENFORCE=0` logs instead (a payload
+4. **A credential the patterns recognise is refused at the cloud boundary** — the leak check, on by
+   default. In the image this covers exempt sources and `BIFROST_PRIVACY_FILTER=off` too; in the
+   published source recognised credentials are masked and anything recognised that is left is
+   refused. It is detection, not a guarantee (see "What is guaranteed" below). `BIFROST_EGRESS_LEAK_ENFORCE=0` logs instead (a payload
    nested too deep to read is refused whatever the setting). Credential detection reads values, not
    code: `await getToken()`, `response.token`, `${{ secrets.X }}`, `$(openssl rand ...)` and bare
    checksums do not count -- a 114-snippet corpus of ordinary developer text must pass untouched.
@@ -44,6 +45,18 @@ Published source (`harness/router/`) only:
   `X-Tier-Override: 3-gemini` a 400 `tier_retired`).
 
 ## New: private requests stay local
+
+**What is guaranteed, and what is detection.**
+1. **The guarantee is the `X-Bifrost-Egress: local` directive and the offline modes**
+   (`WORKSHOP_OFFLINE` in both trees, `JARVIS_OFFLINE` and `BIFROST_AIR_GAPPED=true` in the published
+   source): a request held by the directive, or any request in an offline mode, has no cloud tier on the
+   tested paths, whatever it contains. A test asserts no offline-mode cascade lists a cloud tier, in both
+   trees.
+2. **The privacy filter is best-effort pattern matching**, with a published table of what it catches and a
+   list of known misses. It cannot promise to recognise every credential format.
+3. **The leak check is a second detection layer, not a guarantee.**
+Use the directive or an offline mode for data that must never leave. Report a missed format as
+SECURITY.md describes.
 
 **The failure it addresses.** The router could send a prompt to a cloud tier in two ways: the
 cascade for its band named one, or every local tier before it failed. A prompt containing a
@@ -66,8 +79,8 @@ scanner cannot read is held as `SCAN_ERROR`. `X-Bifrost-Egress: local` forces th
 other than exactly `cloud` counts as `local` -- including an empty value or an empty item (`cloud,`)
 -- and every field of a repeated header is read.
 
-**The leak check.** Separately from the filter, the router never sends a cloud tier a payload that
-still carries a credential: it is decided before routing (held, `hold: leak`) and checked again at
+**The leak check.** Separately from the filter, the router refuses to send a cloud tier a payload that
+still carries a credential the patterns recognise: it is decided before routing (held, `hold: leak`) and checked again at
 the dispatch point. On by default; `BIFROST_EGRESS_LEAK_ENFORCE=0` turns refusal into a log line,
 except for a payload nested more than 32 levels deep, which is refused as `SCAN_ERROR` either way.
 
@@ -75,7 +88,7 @@ The README section "Keeping private requests local" is the contract: a table of 
 catches, what it deliberately lets through (example domains, placeholders, templates, code), its
 known misses and known false positives — every row backed by a test.
 
-**Where it is guaranteed.** Only where a test drives it. The image: the cascade and TWO_PASS on
+**Where the hold is tested.** Only where a test drives it. The image: the cascade and TWO_PASS on
 `/v1/chat/completions`. The published source: a matrix test over every strategy (INTERACTIVE,
 TWO_PASS, PIPELINE, FANOUT, AUTOPILOT) × every way of addressing a tier (the classifier's cascade,
 `X-Tier-Override` and model aliases to local and to cloud tiers, `/v1/messages`, and the A2A
@@ -91,8 +104,10 @@ no test covers them.
 its credentials masked first, with the same shape definitions the hold uses (`egress_shapes.py`),
 in every string the hold reads (content of any shape, nested tool results, tool-call arguments as a
 string or an object, message `name`, tool definitions) — so a request let out by
-`X-Bifrost-Egress: cloud` on a direct address, an exempt source, or with the filter off still does
-not carry a pasted `.env` in the clear, and the leak check refuses anything the mask missed. The
+`X-Bifrost-Egress: cloud` on a direct address, an exempt source, or with the filter off does not carry
+a pasted `.env` the patterns recognise in the clear, and the leak check refuses any recognised
+credential the mask missed. Shapes are decided against the original text, and JSON object pairs
+(`{"password": "..."}`, tool arguments, `tool_use` inputs, schema defaults) are read as pairs. The
 image has no mask: a credential holds the request instead.
 
 `X-Bifrost-Source` and `X-Bifrost-Egress` are caller-set and not authenticated: an exempt source
@@ -148,29 +163,33 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models never receive `think: false`.
   host, or an ollama `:cloud` model, counts as local in the image.
 - **Filter misses, by design:** home-relative paths (`~/...`), paths under `/root/`, Windows paths
   outside `\Users\`, an unquoted literal shaped like an identifier (`DB_PASSWORD=my_pass_1`), a hex
-  key with no credential word before it on its line, a credential written with zero-width or
-  full-width characters, a connection-URL password containing `/`, a short flag
-  (`mysql -p...`), and a credential in a sentence with no assignment. List such values in
+  key with no credential word before it on its line, a provider key written with a zero-width or
+  full-width character inside it, a connection-URL password containing `/`, a short flag
+  (`mysql -p...`), a credential in a sentence with no assignment, a YAML block scalar
+  (`password: |`), PowerShell `ConvertTo-SecureString "..."`, a Java-style setter, a Python tuple, a
+  `Cookie:` header, a non-base64 Docker `"auth"`, a credential split across two content parts, and
+  `.netrc` lines with no `machine` line. List such values in
   `BIFROST_PRIVACY_TERMS` if they matter to you.
 - **Filter false positives:** an address on a domain it cannot tell from a real one
   (`foo@bar.baz`), a four-part version without an operator or `v`, container or cluster addresses,
   and a pagination cursor named like a token (`nextPageToken`).
 - **Best effort, untested:** the hold on streaming responses, `/v1/completions`, slash commands and
-  any path not listed under "Where it is guaranteed".
+  any path not listed under "Where the hold is tested".
 
 ## Verification
 
-This is the sixth release candidate. Five independent reviews ran against the earlier
-candidates (PR #26, and PR #27 four times); every finding they raised is fixed or documented here, and
+This is the seventh release candidate. Six independent reviews ran against the earlier
+candidates (PR #26, and PR #27 five times); every finding they raised is fixed or documented here, and
 PR #27's description maps each one to its fix and test. Each new behaviour has a control test that
 must come out the other way. The matrix test drives every strategy × every way of addressing a
 tier (now including the A2A endpoint) × with and without tools × held private prompt and `local`
 directive, asserting that no cloud tier is ever dispatched, with a control leg proving the same rig
 does reach cloud when nothing is held. A pasted `.env` of twenty lines is tested both ways: held,
 and — when let out by an explicit override — masked, value by value, at the real dispatch point.
-Credential detection is held to a false-positive budget -- 114 ordinary developer snippets must
-pass with no hold and no mask change -- and to a true-positive set that must all hold and be fully
-masked. A payload nested deeper than the scanners read is refused, tested from depth 28 to 40 under
+Credential detection is held to a false-positive budget -- 114 ordinary developer snippets, plus 85
+written by the sixth reviewer, must pass with no hold and no mask change -- and to true-positive sets
+(rc6's 21 and the reviewer's 26 realistic leaks, including docker-compose and Kubernetes YAML and
+object-form tool calls) that must all hold and be fully masked. A payload nested deeper than the scanners read is refused, tested from depth 28 to 40 under
 every override. A maintainer-only deny-list gate (`tools/scan_denylist.py`) runs in the pre-push hook
 and in CI.
 The test suite refuses any connection to a local or LAN service, so it cannot reach a real model

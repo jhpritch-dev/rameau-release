@@ -171,12 +171,30 @@ def sanitize_outbound(text: str, kinds: frozenset[str] | None = None) -> tuple[s
             return ph
         return _r
 
-    out = text
+    # rc7 (review 6, B3): every shape is decided against the ORIGINAL text -- spans first, then one
+    # substitution. Masking kind by kind let an earlier placeholder change what a later predicate read: a
+    # short `pass=zq` became a 22-character placeholder and pushed the credential word out of HEXSECRET's
+    # context window, so the hex key was held but sent unmasked under an override. An earlier shape still
+    # claims its text first; a later span that overlaps a claimed one is skipped.
+    claimed: list[tuple[int, int, str]] = []
     for kind, pat, group, pred in _PATTERNS:
         if kinds is not None and kind not in kinds:
             continue
-        out = _sub_kind(pat, group, pred, _make_repl(kind), out)
-    return out, mapping
+        repl = _make_repl(kind)
+        for m in egress_shapes.qualifying_matches(pat, pred, text):
+            a, b = (m.span(group) if group is not None else m.span())
+            if a < 0 or b <= a or any(a < cb and ca < b for ca, cb, _ in claimed):
+                continue
+            claimed.append((a, b, repl(_Span(text[a:b]))))
+    if not claimed:
+        return text, mapping
+    out, last = [], 0
+    for a, b, ph in sorted(claimed):
+        out.append(text[last:a])
+        out.append(ph)
+        last = b
+    out.append(text[last:])
+    return "".join(out), mapping
 
 
 def _sub_kind(pat: re.Pattern, group, pred, repl, text: str) -> str:
@@ -231,10 +249,14 @@ def _too_deep():
     return EgressLeakRefused(["SCAN_ERROR"])
 
 
-def _mask_value(value, san, depth=0):
+def _mask_value(value, san, depth=0, pair=None, cred_key=None):
     """Return `value` with every string inside it masked by `san` (dict KEYS are left alone: a key that is
     itself a credential is caught by the leak check, which then refuses). Returns the SAME object when
-    nothing changed, so callers can tell. Raises EgressLeakRefused(["SCAN_ERROR"]) past MAX_WALK_DEPTH."""
+    nothing changed, so callers can tell. Raises EgressLeakRefused(["SCAN_ERROR"]) past MAX_WALK_DEPTH.
+    rc7 (review 6, B2): a dict entry whose key names a credential and whose value is a literal string is a
+    PAIR (`{"password": "..."}`): `pair(value)` replaces the whole value, the key is kept. Under a
+    credential-named key whose value is a JSON-schema object, its default / example / examples / const
+    literals are masked the same way."""
     if depth > MAX_WALK_DEPTH:
         raise _too_deep()
     if isinstance(value, str):
@@ -242,16 +264,44 @@ def _mask_value(value, san, depth=0):
     if isinstance(value, dict):
         out, changed = {}, False
         for k, v in value.items():
-            nv = _mask_value(v, san, depth + 1)
+            if pair is not None and egress_shapes.pair_is_credential(k, v):
+                nv = pair(v)
+            elif (pair is not None and cred_key is not None and k in egress_shapes.SCHEMA_LITERAL_KEYS
+                  and isinstance(v, (str, list))):
+                items = v if isinstance(v, list) else [v]
+                masked = [pair(i) if egress_shapes.pair_is_credential(cred_key, i)
+                          else _mask_value(i, san, depth + 2, pair) for i in items]
+                nv = masked if isinstance(v, list) else masked[0]
+                if all(a is b for a, b in zip(masked, items)):
+                    nv = v
+            else:
+                nk = k if (egress_shapes.credential_key(k) and isinstance(v, dict)) else None
+                nv = _mask_value(v, san, depth + 1, pair, nk)
             changed = changed or (nv is not v)
             out[k] = nv
         return out if changed else value
     if isinstance(value, (list, tuple)):
-        out = [_mask_value(v, san, depth + 1) for v in value]
+        out = [_mask_value(v, san, depth + 1, pair) for v in value]
         if not any(a is not b for a, b in zip(out, value)):
             return value
         return tuple(out) if isinstance(value, tuple) else out
     return value
+
+
+def _pair_masker(mapping: dict[str, str], count: list):
+    """The `pair` callback for _mask_value: one placeholder per distinct original, recorded in `mapping`;
+    count[0] counts every value masked."""
+    seen: dict[str, str] = {}
+
+    def _p(v: str) -> str:
+        count[0] += 1
+        if v in seen:
+            return seen[v]
+        ph = "__BIFROST_KEYVALUE_%d__" % (900 + len(seen) + 1)
+        seen[v] = ph
+        mapping[ph] = v
+        return ph
+    return _p
 
 
 def sanitize_messages_secrets(messages: list[dict]) -> tuple[list[dict], dict[str, str], int]:
@@ -280,6 +330,8 @@ def sanitize_messages_secrets(messages: list[dict]) -> tuple[list[dict], dict[st
             n += len(m)
         return out
 
+    pcount = [0]
+    pair = _pair_masker(mapping, pcount)
     new_msgs: list[dict] = []
     for msg in messages:
         if isinstance(msg, dict):
@@ -288,12 +340,15 @@ def sanitize_messages_secrets(messages: list[dict]) -> tuple[list[dict], dict[st
                 if key == "role":
                     out[key] = value
                     continue
-                nv = _mask_value(value, _san)
+                if egress_shapes.pair_is_credential(key, value):
+                    nv = pair(value)
+                else:
+                    nv = _mask_value(value, _san, 0, pair)
                 changed = changed or (nv is not value)
                 out[key] = nv
             msg = out if changed else msg
         new_msgs.append(msg)
-    return new_msgs, mapping, n
+    return new_msgs, mapping, n + pcount[0]
 
 
 def sanitize_tools_secrets(tools):
@@ -312,7 +367,9 @@ def sanitize_tools_secrets(tools):
             n += len(m)
         return out
 
-    return _mask_value(tools, _san), mapping, n
+    pcount = [0]
+    out = _mask_value(tools, _san, 0, _pair_masker(mapping, pcount))
+    return out, mapping, n + pcount[0]
 
 
 def reconstitute_inbound(text: str, mapping: dict[str, str]) -> str:
@@ -376,7 +433,7 @@ def outbound_leak_report(messages: list[dict], mapping: dict[str, str], tools=No
     return {"leaked": leaked, "residual": residual}
 
 
-def _collect_strings(value, out: list[str], depth: int = 0) -> None:
+def _collect_strings(value, out: list[str], depth: int = 0, cred_key=None) -> None:
     """Every string in a JSON-like value, dict keys included (the leak check reads what the mask skips).
     Raises EgressLeakRefused(["SCAN_ERROR"]) past MAX_WALK_DEPTH (rc6, review 5, B1) -- never skips."""
     if depth > MAX_WALK_DEPTH:
@@ -389,7 +446,16 @@ def _collect_strings(value, out: list[str], depth: int = 0) -> None:
         for k, v in value.items():
             if isinstance(k, str):
                 out.append(k)
-            _collect_strings(v, out, depth + 1)
+                line = egress_shapes.pair_text(k, v)      # rc7 (review 6, B2): read the entry as a pair
+                if line is None and cred_key is not None and k in egress_shapes.SCHEMA_LITERAL_KEYS:
+                    for item in (v if isinstance(v, list) else [v]):
+                        li = egress_shapes.pair_text(cred_key, item)
+                        if li is not None:
+                            out.append(li)
+                if line is not None:
+                    out.append(line)
+            nk = k if (egress_shapes.credential_key(k) and isinstance(v, dict)) else None
+            _collect_strings(v, out, depth + 1, nk)
     elif isinstance(value, (list, tuple)):
         for v in value:
             _collect_strings(v, out, depth + 1)

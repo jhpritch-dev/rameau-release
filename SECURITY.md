@@ -50,6 +50,16 @@ Note also that rotation, not deletion, is the remediation for an exposed credent
 commit that removes a value does not make the value safe — it only makes it harder to find.
 Any report will be answered on that basis.
 
+## Reporting a missed credential format
+
+The privacy filter is best-effort pattern matching (README, "Keeping private requests local"). If it
+lets a credential format through, open a **public issue** with a **synthetic** example -- a made-up
+value in the real format, never a live key -- the surrounding text it appeared in (a config file, a
+command), and whether the README's table claims that format. A format the table claims that gets
+through is treated as a bug; an unclaimed one is added to the table or to its "Known misses" list.
+For data that must never leave your machine, rely on `X-Bifrost-Egress: local` or an offline mode,
+not on detection.
+
 ## What this project does not do
 
 - It does not phone home. There is no telemetry endpoint.

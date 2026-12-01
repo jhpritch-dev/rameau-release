@@ -68,10 +68,15 @@ JWT = re.compile(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z
 # It must END in the word -- password_policy, max_tokens, token_type, secret_name, bypass are not
 # credentials -- and a counter (max_token, token_limit) is never one.
 # Separators: `=`, `:`, and `=>` (PHP / Ruby hashes: 'password' => '...').
+# rc7 (review 6): the separator's whitespace never crosses a line (B1 -- `environment:\n  POSTGRES_PASSWORD: x`
+# used to read `environment` as the key and swallow the real pair); `:=` (Go) is a separator; a key may begin
+# with underscores (`_authToken`, .npmrc); a `scheme://` is never a separator (a URL is not a key: value);
+# a string literal may carry a prefix (b'', r"", f"", u"", @"").
 KEYVALUE = re.compile(
-    r"(?<![A-Za-z0-9_.\-])(?<!\$\{)(?P<key>[A-Za-z0-9][A-Za-z0-9_.\-]*)"
-    r"\\?[\"']?\s*(?P<sep>=>|[:=])\s*"
-    r"(?P<val>\\\"[^\"\r\n]*?\\\"|\"[^\"\r\n]*\"|'[^'\r\n]*'|\$\{\{[^}\r\n]*\}\}|\$\{[^}\r\n]*\}|\{\{[^}\r\n]*\}\}"
+    r"(?<![A-Za-z0-9_.\-])(?<!\$\{)(?P<key>_*[A-Za-z0-9][A-Za-z0-9_.\-]*)"
+    r"\\?[\"']?[ \t]*(?P<sep>=>|:=|[:=])(?!//)[ \t]*"
+    r"(?P<val>(?:[bBrRuUfF]{1,2}|@)(?:\"[^\"\r\n]*\"|'[^'\r\n]*')"
+    r"|\\\"[^\"\r\n]*?\\\"|\"[^\"\r\n]*\"|'[^'\r\n]*'|\$\{\{[^}\r\n]*\}\}|\$\{[^}\r\n]*\}|\{\{[^}\r\n]*\}\}"
     r"|\{[^{}\s]*\}|[^\s\"',;)\]}]+)")
 # A command-line flag: `mysql --password X`, `--token=X`, `--api-key "X"`. Never a short flag (-p is too
 # ambiguous to read as a credential).
@@ -99,8 +104,19 @@ def _key_words(key: str) -> list[str]:
     return [w.lower() for w in parts[:-1]] + [w.lower() for w in _CAMEL.findall(parts[-1])]
 
 
+# `auth` alone is a credential key only when its value is a base64 user:password blob (Docker config.json's
+# "auth"); `auth: true`, `auth: basic`, `auth: jwt` are settings (rc7, review 6).
+_AUTH_BLOB = re.compile(r"^[A-Za-z0-9+/]{12,}={0,2}$")
+
+
+def words_are_auth(key: str) -> bool:
+    return _key_words(key) == ["auth"]
+
+
 def _key_is_credential(key: str) -> bool:
     words = _key_words(key)
+    if words == ["auth"]:
+        return True           # decided by the value's shape in _literal_is_credential (rc7)
     if not words or _KEY_COUNTERS.intersection(words):
         return False
     last, prev = words[-1], (words[-2] if len(words) > 1 else "")
@@ -126,6 +142,9 @@ _KV_MASKED = re.compile(r"(?i)^(?:[*x•….\-_#]+|\[?redacted\]?|<redacted>|cha
                         r"|sample|notasecret|not-a-secret|required|optional|string|str|text|hidden|yes|no|ok"
                         r"|n/a|na|tbd|todo|inherit|empty|blank|unset|auto|default|any|bool|boolean|int|integer"
                         r"|number|object"
+                        # rc7 (review 6): the stand-ins people paste from a README
+                        r"|replace[-_ ]?me|replace[-_ ]with[-_ ].+|fill[-_ ]?me[-_ ]?in|insert[-_ ].+|enter[-_ ].+"
+                        r"|put[-_ ].+[-_ ]here|.+[-_ ]here|x{3,}|\?{3,}"
                         r"|(?:your|my)[-_]?(?:own[-_]?)?(?:password|passwd|pass|secret|token|api[-_]?key|key"
                         r"|pw|pwd)(?:[-_]?here)?|your[-_ ].+)$")
 # Code: a call, a subscript, or an attribute of a well-known configuration namespace.
@@ -148,8 +167,15 @@ _KV_EXPR_AFTER = re.compile(r"^\s*(?:\(|\[|\.[A-Za-z_$]|\+|\?\.|\?\?)")
 _KV_IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]*$")
 # After a `key: value` with an unquoted value, what may follow on the same line for the value to be the
 # WHOLE value (YAML, a header, a JSON-ish object) rather than the first word of prose ("password: my dog").
-_KV_LINE_END = re.compile(r"^[ \t]*(?:$|[,;}\])]|#|//)")
+_KV_LINE_END = re.compile(r"^[ \t]*(?:$|[,;}\])\"'`]|#|//)")   # rc7: or a closing quote (curl -H 'K: v')
 
+
+# rc7 (review 6): a method called on a string LITERAL keeps it a literal: "s3cr3t".encode(), 'pw'.strip().
+_KV_LITERAL_METHOD = re.compile(r"^\.(?:encode|decode|strip|rstrip|lstrip|trim|trimEnd|trimStart|getBytes"
+                                r"|toCharArray|ToCharArray|as_bytes|to_string|toString|to_owned|into|bytes|chars)\(")
+_KV_STR_PREFIX = re.compile(r"^(?:[bBrRuUfF]{1,2}|@)(?=[\"'])")
+# Provider documentation keys (AWS's example key id and secret end in EXAMPLE / EXAMPLEKEY) name nobody (rc7).
+_DOC_EXAMPLE = re.compile(r"EXAMPLE")
 
 _KV_PREFIXED_MASK = re.compile(r"^(?:[A-Za-z0-9]{1,8}[-_]){1,3}(?:[xX*\u2022.]{4,}|\.{3}|\u2026)$")
 
@@ -159,6 +185,10 @@ def _literal_is_credential(key: str, val: str, quoted) -> bool:
         return False
     if _KV_TEMPLATE.match(val) or _KV_MASKED.match(val) or _KV_PREFIXED_MASK.match(val):
         return False          # sk-xxxxxxxx: a provider prefix over a masked run is a placeholder (rc6)
+    if _DOC_EXAMPLE.search(val):
+        return False          # AWS's documented example keys (rc7)
+    if words_are_auth(key) and not _AUTH_BLOB.match(val):
+        return False          # `auth:` is a credential only as a base64 blob (Docker config.json, rc7)
     if quoted != "'" and val.startswith(("$(", "`")):
         return False          # "$(cat /run/secrets/x)": a shell substitution, also inside double quotes (rc6)
     words = _key_words(key)
@@ -188,13 +218,18 @@ def keyvalue_is_credential(m: re.Match) -> bool:
     raw = m.group("val")
     if raw.startswith('\\"') and raw.endswith('\\"') and len(raw) >= 4:
         raw = raw[1:-2] + '"'   # JSON-escaped, pasted inside another string: {\"password\": \"...\"} (rc6)
+    prefix = _KV_STR_PREFIX.match(raw)
+    if prefix:
+        if "f" in prefix.group(0).lower() and "{" in raw:
+            return False      # an f-string with a substitution is code (rc7)
+        raw = raw[prefix.end():]      # b'...', r"...", @"..." -- still a literal (rc7, review 6)
     quoted = raw[:1] if (raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2) else ""
     val = (raw[1:-1] if quoted else raw).strip()
     rest = m.string[m.end():].split("\n", 1)[0]
     if not quoted and m.group("sep") == ":":
         if not _KV_LINE_END.match(rest):
             return False
-    if _KV_EXPR_AFTER.match(rest):
+    if _KV_EXPR_AFTER.match(rest) and not (quoted and _KV_LITERAL_METHOD.match(rest)):
         return False          # 'Bearer ' + t, getToken (), x[0], a.b -- an expression, not a literal (rc6)
     return _literal_is_credential(key, val, quoted)
 
@@ -209,9 +244,9 @@ def cliflag_is_credential(m: re.Match) -> bool:
 
 
 # A passphrase is several words by design ("correct horse battery staple"), so for a key ending in
-# `passphrase` the value is the whole rest of the line -- the mask takes all of it.
+# `passphrase` the value is the whole rest of the line -- the mask takes all of it. rc7: never across a line.
 PASSPHRASE = re.compile(r"(?i)(?<![A-Za-z0-9_.\-])(?P<key>[A-Za-z0-9_.\-]*?passphrase)"
-                        r"[\"']?\s*(?:=>|[:=])\s*(?P<val>[^\r\n]*[^\s\r\n])")
+                        r"[\"']?[ \t]*(?:=>|:=|[:=])[ \t]*(?P<val>[^\r\n]*[^\s\r\n])")
 
 
 def passphrase_is_credential(m: re.Match) -> bool:
@@ -221,12 +256,101 @@ def passphrase_is_credential(m: re.Match) -> bool:
     return _literal_is_credential(m.group("key"), val, True)
 
 
+# ---- rc7 (review 6): credentials in the config formats people paste -----------------------------------
+def _unquote(raw: str) -> tuple[str, str]:
+    raw = raw.strip()
+    quoted = raw[:1] if (raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2) else ""
+    return (raw[1:-1] if quoted else raw).strip(), quoted
+
+
+# A URL query parameter: ...?api_key=VALUE&..., &token=VALUE (with or without a scheme in front).
+QUERYKEY = re.compile(r"[?&](?P<key>_*[A-Za-z][A-Za-z0-9_.\-]*)=(?P<val>[^&#\s\"'<>]+)")
+
+
+def querykey_is_credential(m: re.Match) -> bool:
+    return _key_is_credential(m.group("key")) and _literal_is_credential(m.group("key"), m.group("val"), '"')
+
+
+# A Dockerfile `ENV KEY value` (the space form; `ENV KEY=value` is a KEYVALUE).
+DOCKERENV = re.compile(r"(?im)^[ \t]*ENV[ \t]+(?P<key>[A-Za-z_][A-Za-z0-9_]*)[ \t]+(?P<val>[^\s=][^\r\n]*?)[ \t]*$")
+
+
+def dockerenv_is_credential(m: re.Match) -> bool:
+    val, quoted = _unquote(m.group("val"))
+    return _key_is_credential(m.group("key")) and " " not in val and _literal_is_credential(
+        m.group("key"), val, quoted or '"')
+
+
+# curl -u user:password / --user user:password
+CURLUSER = re.compile(r"(?<![\w\-])(?:-u|--user)[ \t]+[\"']?[^\s:\"']+:(?P<val>[^\s\"']+)")
+
+
+def curluser_is_credential(m: re.Match) -> bool:
+    return _literal_is_credential("password", m.group("val"), '"')
+
+
+# .netrc: `machine HOST login USER password PW`, on one line or several. Only when `machine` is present.
+NETRC = re.compile(r"(?i)(?<![\w\-])password[ \t]+(?P<val>[^\s]+)")
+
+
+def netrc_is_credential(m: re.Match) -> bool:
+    if not re.search(r"(?i)(?<![\w\-])machine[ \t]+\S+", m.string[:m.start()]):
+        return False
+    return _literal_is_credential("password", m.group("val"), '"')
+
+
+# XML: <password>VALUE</password>, <db:apiKey>VALUE</db:apiKey> (Maven settings.xml, app configs).
+XMLCRED = re.compile(r"<(?P<tag>(?:[A-Za-z][\w.\-]*:)?(?P<key>[A-Za-z_][\w.\-]*))>(?P<val>[^<\r\n]{2,})</(?P=tag)>")
+
+
+def xmlcred_is_credential(m: re.Match) -> bool:
+    val = m.group("val").strip()
+    return _key_is_credential(m.group("key")) and not words_are_auth(m.group("key")) and \
+        _literal_is_credential(m.group("key"), val, '"')
+
+
+# PHP define('DB_PASSWORD', '...')
+PHPDEFINE = re.compile(r"(?i)\bdefine\s*\(\s*[\"'](?P<key>[A-Za-z0-9_]+)[\"']\s*,\s*(?P<val>'[^'\r\n]*'|\"[^\"\r\n]*\")")
+
+
+def phpdefine_is_credential(m: re.Match) -> bool:
+    val, quoted = _unquote(m.group("val"))
+    return _key_is_credential(m.group("key")) and _literal_is_credential(m.group("key"), val, quoted)
+
+
+# SQL: CREATE/ALTER USER ... IDENTIFIED BY '...' / WITH [ENCRYPTED] PASSWORD '...'
+SQLPASS = re.compile(r"(?i)\b(?:identified\s+(?:with\s+\S+\s+)?by|with\s+(?:encrypted\s+)?password|password\s*=)"
+                     r"\s+(?P<val>'[^'\r\n]*'|\"[^\"\r\n]*\")")
+
+
+def sqlpass_is_credential(m: re.Match) -> bool:
+    val, quoted = _unquote(m.group("val"))
+    return _literal_is_credential("password", val, quoted)
+
+
+# ---- provider placeholders --------------------------------------------------------------------------
+_SECRET_PREFIX = re.compile(r"^(?:sk-(?:ant-(?:api\d+-)?|proj-|svcacct-|admin-|None-|or-v1-)?|github_pat_"
+                            r"|gh[pousr]_|glpat-|AIza|hf_|(?:sk|rk)_(?:live|test)_|xox[abprs]-|AKIA|ASIA|npm_|ya29\.)")
+
+
+def secret_is_credential(m: re.Match) -> bool:
+    """rc7 (review 6): a provider prefix over a run of x / X / * / 0 (sk-xxxxxxxx..., ghp_XXXX...) and the
+    providers' own documentation keys (AWS's example ids end in EXAMPLE) are placeholders, not credentials."""
+    tok = m.group(0)
+    body = _SECRET_PREFIX.sub("", tok)
+    if body and set(body.lower()) <= set("x*0._-"):
+        return False
+    return not _DOC_EXAMPLE.search(tok)
+
+
 # ---- bare hex -------------------------------------------------------------------------------------
 # rc6 (review 5, S1): a hex run of 32+ characters is a credential only when a CREDENTIAL WORD sits before it
 # on the same line (api key, token, secret, password, auth, bearer, signature, hmac, private key...). A bare
 # digest -- a sha256sum line, `Digest: ...`, a docker image id, a git SHA, an MD5, a dash-less UUID -- names
 # nothing and passes. Before rc6 any bare run of 41+ hex held, which made the default mode refuse ordinary
 # checksums. Shared by the hold (privacy_filter) and the mask (egress_guard), which keeps it LAST.
+# rc7 (review 6, B3): the mask decides every shape against the ORIGINAL text, so this context is never
+# read from text an earlier substitution has already changed.
 HEXSECRET = re.compile(r"(?<![A-Za-z0-9_\-])[A-Fa-f0-9]{32,}(?![A-Za-z0-9_\-])")
 _HEX_CONTEXT = re.compile(r"(?i)(?:api[\s_.\-]?key|access[\s_.\-]?key|secret|token|passw(?:or)?d|passphrase"
                           r"|\bpwd\b|credential|bearer|authorization|\bauth\b|signature|\bhmac\b"
@@ -248,18 +372,82 @@ def _dburl_is_credential(m: re.Match) -> bool:
     return not (pw.startswith("__BIFROST_") or _KV_TEMPLATE.match(pw) or _KV_MASKED.match(pw))
 
 
-# Order matters for the MASK: the most specific shapes claim their text first, so a KEYVALUE whose value
-# is already a placeholder is left alone.
+# ---- rc7 (review 6, B2): JSON object PAIRS -------------------------------------------------------------
+# A walker that reads a dict's key and value as two separate strings never sees `"password": "..."` as an
+# assignment. Every walker (the hold, the image leak check, the published-source mask and leak check) asks
+# these instead, for every str key with a str value -- and, under a credential-named key whose value is a
+# JSON-schema object, for its default / example / examples / const literals.
+SCHEMA_LITERAL_KEYS = frozenset({"default", "example", "examples", "const"})
+
+
+def pair_is_credential(key, value) -> bool:
+    """True if the dict entry key -> value is a credential: a credential-named key with a LITERAL string
+    value (a JSON string is a literal, so the code rules that apply to unquoted text do not apply)."""
+    if not isinstance(key, str) or not isinstance(value, str):
+        return False
+    k = key.lstrip("_")
+    return bool(k) and _key_is_credential(k) and _literal_is_credential(k, value.strip(), '"')
+
+
+def pair_text(key, value) -> str | None:
+    """A line the KEYVALUE shape reads as this pair -- for walkers that scan text -- or None when the pair is
+    not a credential. The line names the key only: `KEY="..."` with quotes and line breaks removed."""
+    if not pair_is_credential(key, value):
+        return None
+    skey = re.sub(r"[^A-Za-z0-9_.\-]", "_", key).lstrip("_.-") or "password"
+    sval = re.sub(r"[\"\r\n\\]", " ", value.strip())
+    return '%s="%s"' % (skey, sval)
+
+
+def credential_key(key) -> bool:
+    """A credential-NAMED key (the value decides whether the pair is a credential)."""
+    return isinstance(key, str) and bool(key.lstrip("_")) and _key_is_credential(key.lstrip("_"))
+
+
+# Order matters for the MASK: the most specific shapes claim their text first (rc7: every shape is decided
+# against the original text, and a later shape never claims text an earlier one already claimed).
 CREDENTIAL_SHAPES: list[tuple[str, re.Pattern, str | None, object]] = [
     ("PEM", PEM, None, None),
-    ("SECRET", SECRET, None, None),
+    ("SECRET", SECRET, None, secret_is_credential),
     ("AUTHHEADER", AUTHHEADER, "cred", None),
     ("BEARER", BEARER, None, None),
     ("DBURL", DBURL, "pw", _dburl_is_credential),
     ("JWT", JWT, None, None),
     ("KEYVALUE", PASSPHRASE, "val", passphrase_is_credential),
+    ("KEYVALUE", QUERYKEY, "val", querykey_is_credential),
     ("KEYVALUE", KEYVALUE, "val", keyvalue_is_credential),
     ("KEYVALUE", CLIFLAG, "val", cliflag_is_credential),
+    ("KEYVALUE", DOCKERENV, "val", dockerenv_is_credential),
+    ("KEYVALUE", CURLUSER, "val", curluser_is_credential),
+    ("KEYVALUE", NETRC, "val", netrc_is_credential),
+    ("KEYVALUE", XMLCRED, "val", xmlcred_is_credential),
+    ("KEYVALUE", PHPDEFINE, "val", phpdefine_is_credential),
+    ("KEYVALUE", SQLPASS, "val", sqlpass_is_credential),
 ]
 
 CREDENTIAL_KINDS = frozenset(k for k, _, _, _ in CREDENTIAL_SHAPES)
+
+
+def qualifying_matches(rx: re.Pattern, pred, text: str):
+    """Every match of `rx` in `text` that `pred` accepts (all of them when pred is None).
+
+    rc7 (review 6): a REJECTED match must not swallow a credential inside its value. `http: password=X`
+    matched as the pair (`http`, `password=X`); `http` is not a credential word, so the pair was rejected --
+    and finditer had already consumed `password=X`. On a rejection the search resumes at the start of the
+    rejected match's value group (`val`) when the pattern has one, so the inner pair is still read."""
+    if pred is None:
+        yield from rx.finditer(text)
+        return
+    has_val = "val" in rx.groupindex
+    pos = 0
+    n = len(text)
+    while pos <= n:
+        m = rx.search(text, pos)
+        if m is None:
+            return
+        if pred(m):
+            yield m
+            pos = m.end() if m.end() > m.start() else m.start() + 1
+        else:
+            nxt = m.start("val") if has_val and m.start("val") >= 0 else m.end()
+            pos = max(nxt, m.start() + 1)

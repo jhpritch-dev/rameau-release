@@ -141,7 +141,7 @@ _HOLD_KINDS: list[tuple[str, re.Pattern, object]] = (
 def _kind_present(rx: re.Pattern, pred, text: str) -> bool:
     if pred is None:
         return rx.search(text) is not None
-    return any(pred(m) for m in rx.finditer(text))
+    return next(_shapes.qualifying_matches(rx, pred, text), None) is not None
 
 
 def filter_enabled() -> bool:
@@ -165,9 +165,13 @@ class _Unreadable(Exception):
     (SCAN_ERROR) instead of skipping text it could not read."""
 
 
-def _strings(value, out, depth=0):
+def _strings(value, out, depth=0, cred_key=None):
     """Every string inside a JSON-like value: str, list/tuple, dict (keys and values), scalars
-    skipped. Fails closed on anything else, and on nesting deeper than 32."""
+    skipped. Fails closed on anything else, and on nesting deeper than 32.
+    rc7 (review 6, B2): a dict entry is also read as a PAIR -- `{"password": "..."}` is an assignment, which
+    the key and the value read apart never showed. A credential pair adds a `KEY="..."` line (egress_shapes.
+    pair_text) that the KEYVALUE shape holds. Under a credential-named key whose value is an object (a JSON
+    schema), its default / example / examples / const literals are read as values of that key."""
     if depth > 32:
         raise _Unreadable("nesting too deep")
     if isinstance(value, str):
@@ -176,7 +180,17 @@ def _strings(value, out, depth=0):
         for k, v in value.items():
             if isinstance(k, str):
                 out.append(k)
-            _strings(v, out, depth + 1)
+                line = _shapes.pair_text(k, v)
+                if line is None and cred_key is not None and k in _shapes.SCHEMA_LITERAL_KEYS:
+                    for item in (v if isinstance(v, list) else [v]):
+                        line = _shapes.pair_text(cred_key, item)
+                        if line is not None:
+                            out.append(line)
+                    line = None
+                if line is not None:
+                    out.append(line)
+            nk = k if (_shapes.credential_key(k) and isinstance(v, dict)) else None
+            _strings(v, out, depth + 1, nk)
     elif isinstance(value, (list, tuple)):
         for v in value:
             _strings(v, out, depth + 1)
@@ -187,8 +201,9 @@ def _strings(value, out, depth=0):
 
 
 def _texts(messages) -> list[str]:
-    """All text a cloud tier would receive from `messages`: every string anywhere in a message (the
-    role excepted). A message that is not a dict raises _Unreadable -> SCAN_ERROR hold."""
+    """All text a cloud tier would receive from `messages`: every string anywhere in a message, the role
+    included (rc7, review 6: the role is sent too). A message that is not a dict raises _Unreadable ->
+    SCAN_ERROR hold."""
     out: list[str] = []
     if messages is None:
         return out
@@ -198,8 +213,9 @@ def _texts(messages) -> list[str]:
         if not isinstance(m, dict):
             raise _Unreadable("message is %s" % type(m).__name__)
         for key, value in m.items():
-            if key == "role":
-                continue
+            line = _shapes.pair_text(key, value)
+            if line is not None:
+                out.append(line)
             _strings(value, out)
     return out
 
