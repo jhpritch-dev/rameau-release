@@ -26,9 +26,10 @@ ordinary connection failure) and is logged once per host with the reason `OFFLIN
 
 WHAT IS REFUSED EVEN ON LOOPBACK (rc13): the endpoints the deny provider names, matched by host AND port -- a service
 that relays to the web (the search engine) may listen on loopback. And the guard sees only the standard asyncio loops:
-`assert_loop_guarded()` refuses to serve on any other loop (uvloop).
+`assert_loop_guarded()` refuses to serve on any other loop (uvloop). A TCP `sendto` / `sendmsg` that names a
+destination (Linux `MSG_FASTOPEN` connects as it sends) is checked like `connect`.
 
-WHAT IT DOES NOT SEE: unconnected UDP (`sendto`), a socket method captured before `install()` or reached through
+WHAT IT DOES NOT SEE: unconnected UDP (`sendto`, `sendmsg`), a socket method captured before `install()` or reached through
 `_socket` directly, `gethostbyname*` / `gethostbyaddr` / `getnameinfo`, and child processes (the published source
 starts one only when the operator opts in with `BIFROST_LOCAL_PYTEST=1`). The README's offline section lists them.
 
@@ -312,7 +313,26 @@ def install() -> bool:
     _orig["connect"] = socket.socket.connect
     _orig["connect_ex"] = socket.socket.connect_ex
     _orig["getaddrinfo"] = socket.getaddrinfo
+    _orig["sendto"] = socket.socket.sendto
+    _orig["sendmsg"] = getattr(socket.socket, "sendmsg", None)
     _connect, _connect_ex, _gai = _orig["connect"], _orig["connect_ex"], _orig["getaddrinfo"]
+    _sendto, _sendmsg = _orig["sendto"], _orig["sendmsg"]
+
+    def _stream(sock):
+        return sock.type == socket.SOCK_STREAM
+
+    def sendto(self, data, *args):
+        # sendto(data, address) or sendto(data, flags, address). On a TCP socket a destination means a connect
+        # (MSG_FASTOPEN); UDP stays a documented blind spot.
+        if args and _stream(self):
+            _addr(args[-1], "socket.sendto")
+        return _sendto(self, data, *args)
+
+    def sendmsg(self, buffers, *args):
+        # sendmsg(buffers, ancdata, flags, address)
+        if len(args) >= 3 and _stream(self):
+            _addr(args[2], "socket.sendmsg")
+        return _sendmsg(self, buffers, *args)
 
     def connect(self, address):
         _addr(address, "socket.connect")
@@ -338,6 +358,9 @@ def install() -> bool:
     connect._bifrost_transport_guard = True
     socket.socket.connect = connect
     socket.socket.connect_ex = connect_ex
+    socket.socket.sendto = sendto
+    if _sendmsg is not None:
+        socket.socket.sendmsg = sendmsg
     socket.getaddrinfo = getaddrinfo
 
     loops = [asyncio.BaseEventLoop]
