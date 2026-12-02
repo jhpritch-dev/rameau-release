@@ -87,7 +87,7 @@ def _in_image_layout(snippet, env_extra=None):
         "sys.path.insert(0, %r)\n" % (str(ROOT / "shared" / "netguard.py"), str(SHIPPED))
     )
     proc = subprocess.run(
-        [sys.executable, "-I", "-c", prelude + snippet],
+        [sys.executable, "-I", "-B", "-c", prelude + snippet],
         capture_output=True, text=True, env=env, timeout=120,
     )
     assert proc.returncode == 0, (

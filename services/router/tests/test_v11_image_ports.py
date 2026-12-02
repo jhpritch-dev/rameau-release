@@ -75,7 +75,7 @@ def post(content, band, mode="WORKSHOP", headers=None, body=None):
 def _run(snippet, env_extra=None):
     env = dict(os.environ)
     env.update(env_extra or {})
-    proc = subprocess.run([sys.executable, "-I", "-c", PRELUDE + snippet],
+    proc = subprocess.run([sys.executable, "-I", "-B", "-c", PRELUDE + snippet],
                           capture_output=True, text=True, env=env, timeout=180)
     assert proc.returncode == 0, "STDOUT:\n%s\nSTDERR:\n%s" % (proc.stdout, proc.stderr[-3000:])
     return json.loads(proc.stdout.strip().splitlines()[-1])

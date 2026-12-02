@@ -31,7 +31,7 @@ def git(repo, *args):
 def run(repo, *args, env_extra=None):
     env = {k: v for k, v in os.environ.items() if k != "RAMEAU_DENYLIST"}
     env.update(env_extra or {})
-    p = subprocess.run([sys.executable, "-I", str(TOOL), "--root", str(repo), *args],
+    p = subprocess.run([sys.executable, "-I", "-B", str(TOOL), "--root", str(repo), *args],
                        capture_output=True, text=True, env=env, timeout=60)
     return p.returncode, p.stdout + p.stderr
 
