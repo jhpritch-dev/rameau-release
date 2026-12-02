@@ -117,6 +117,7 @@ log = logging.getLogger("bifrost.router")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    transport_guard.assert_loop_guarded()   # rc13 (review A, F3): never serve on a loop the guard cannot see
     # Load API keys from environment if not in settings
     if not settings.anthropic_api_key:
         settings.anthropic_api_key = os.environ.get("ANTHROPIC_API_KEY")
@@ -985,4 +986,5 @@ if __name__ == "__main__":
         port=settings.port,
         reload=True,
         log_level="info",
+        loop="asyncio",       # rc13 (review A, F3): the transport guard patches asyncio's loops, not uvloop
     )

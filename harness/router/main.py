@@ -216,8 +216,21 @@ def _offline_allowed_hosts():
     return out
 
 
+def _offline_denied_endpoints():
+    """rc13 (review A, F2): the search engine relays queries to the web -- refused offline by host AND port, also when
+    it listens on loopback (the example `RAMEAU_SEARCH_URL` is `http://127.0.0.1:8888`)."""
+    out = [getattr(settings, "searxng_url", None)]
+    try:
+        from shared.resolver import resolve as _resolve_endpoint
+        out.append(_resolve_endpoint("search"))
+    except Exception:  # noqa: BLE001 -- unconfigured: nothing to deny
+        pass
+    return [u for u in out if u]
+
+
 transport_guard.set_active_probe(lambda: offline_guard.refusal() is not None)
 transport_guard.set_allow_provider(_offline_allowed_hosts)
+transport_guard.set_deny_provider(_offline_denied_endpoints)
 transport_guard.install()
 
 
@@ -764,6 +777,7 @@ async def _arbiter_mode_poll_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    transport_guard.assert_loop_guarded()   # rc13 (review A, F3): never serve on a loop the guard cannot see
     # Load API keys from environment if not in settings
     if not settings.anthropic_api_key:
         settings.anthropic_api_key = os.environ.get("ANTHROPIC_API_KEY")
@@ -2741,7 +2755,7 @@ async def chat_completions(request: Request):
         log.info(f"IGOR_BASELINE: injected for model={model_hint} (overlay={'yes' if _orig_sys else 'no'})")
 
         # v97 Path 2 -- RAG injection for bifrost-igor via direct chromadb client.
-        # Reads inhouse chroma (kb_runner-written) hostPath-mounted read-only.
+        # Reads the knowledge-base chroma (kb_runner-written) hostPath-mounted read-only.
         # top_k via X-Bifrost-RAG-K, collections via X-Bifrost-RAG-Collections,
         # skip via X-Bifrost-RAG-Skip: true.
         # FLEET-PROFILE-1 (2026-05-17): explicit bifrost-igor gate. Path D
@@ -4772,7 +4786,8 @@ if not _CONTROL_TOKEN:
 def _control_ok(headers) -> bool:
     """rc9: True when `headers` carry the right X-Bifrost-Control token (no logging -- for chat commands)."""
     supplied = (headers.get("X-Bifrost-Control", "") if headers is not None else "") or ""
-    return bool(_CONTROL_TOKEN) and bool(supplied) and _hmac.compare_digest(supplied, _CONTROL_TOKEN)
+    return bool(_CONTROL_TOKEN) and bool(supplied) and _hmac.compare_digest(supplied.encode("utf-8"),
+                                                                            _CONTROL_TOKEN.encode("utf-8"))
 
 
 def _require_control(request: Request):
@@ -4790,8 +4805,9 @@ def _require_control(request: Request):
             content={"error": "control endpoints disabled: BIFROST_CONTROL_TOKEN is not set"},
         )
     supplied = request.headers.get("X-Bifrost-Control", "")
-    # compare_digest, not ==, so the comparison does not leak the secret through timing.
-    if not supplied or not _hmac.compare_digest(supplied, _CONTROL_TOKEN):
+    # compare_digest, not ==, so the comparison does not leak the secret through timing. On BYTES (rc13, review A
+    # F4): compare_digest raises TypeError on a non-ASCII str, which answered 500 instead of 401.
+    if not supplied or not _hmac.compare_digest(supplied.encode("utf-8"), _CONTROL_TOKEN.encode("utf-8")):
         log.warning("control endpoint refused: bad or missing X-Bifrost-Control header")
         return JSONResponse(
             status_code=401,
@@ -6091,5 +6107,6 @@ if __name__ == "__main__":
         port=settings.port,
         reload=False,
         log_level="info",
+        loop="asyncio",       # rc13 (review A, F3): the transport guard patches asyncio's loops, not uvloop
     )
 

@@ -557,7 +557,7 @@ def _require_control_dep(request: Request):
     if not token:
         raise HTTPException(status_code=503, detail="control endpoints disabled: BIFROST_CONTROL_TOKEN is not set")
     supplied = request.headers.get("X-Bifrost-Control", "")
-    if not supplied or not _hmac.compare_digest(supplied, token):
+    if not supplied or not _hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8")):   # rc13: bytes
         raise HTTPException(status_code=401, detail="unauthorized: X-Bifrost-Control header required")
 
 
@@ -802,7 +802,7 @@ async def mobile_board():
 # Adoptions A + B: coordination board with a dependency graph (agtx, 2026-09-21)
 # ---------------------------------------------------------------------------
 # Path comes from the environment, NOT a literal. The brief had
-# COORD_BASE = Path(r"F:\Documents\AI_Cloud\Inhouse\Coordination") inside this
+# COORD_BASE as a literal Windows drive path inside this
 # module -- but this module runs in a Linux container with no F: drive. The
 # /inbox and /tasks mounts are the existing precedent and this follows them:
 # hostPath L:\net-ssd\bifrost-board -> /board, read-write.

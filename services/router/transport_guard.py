@@ -24,6 +24,14 @@ address a configured NAME resolved to is allowed with it. Everything else -- a p
 address nobody configured -- raises `OfflineNoOutbound` (a ConnectionRefusedError, so every client reports an
 ordinary connection failure) and is logged once per host with the reason `OFFLINE_NO_OUTBOUND`.
 
+WHAT IS REFUSED EVEN ON LOOPBACK (rc13): the endpoints the deny provider names, matched by host AND port -- a service
+that relays to the web (the search engine) may listen on loopback. And the guard sees only the standard asyncio loops:
+`assert_loop_guarded()` refuses to serve on any other loop (uvloop).
+
+WHAT IT DOES NOT SEE: unconnected UDP (`sendto`), a socket method captured before `install()` or reached through
+`_socket` directly, `gethostbyname*` / `gethostbyaddr` / `getnameinfo`, and child processes (the published source
+starts one only when the operator opts in with `BIFROST_LOCAL_PYTEST=1`). The README's offline section lists them.
+
 `offline_guard` (the per-call-site checks) and the README's outbound-client table stay: they refuse earlier, with a
 clearer error, and document what each client is. This module is what makes "no outbound connection offline" true for
 a client nobody listed.
@@ -71,6 +79,7 @@ _logged: set = set()
 _lock = threading.Lock()
 _installed = False
 _orig = {}
+_guarded_loop_classes: set = set()   # the loop classes install() patched
 
 
 def set_active_probe(fn) -> None:
@@ -83,6 +92,101 @@ def set_allow_provider(fn) -> None:
     """fn() -> iterable of host names / addresses / URLs the deployment configures for its own fleet."""
     global _allow_provider
     _allow_provider = fn
+
+
+# rc13 (review A, guarantees F2): a service that RELAYS to the web may itself run on loopback (the example search
+# engine is `http://127.0.0.1:8888`). Allowing all of loopback let it through offline. The deny provider names such
+# endpoints; while offline a connection to one of them is refused by HOST AND PORT, even on loopback. A loopback entry
+# matches any loopback address or name on the same port.
+_deny_provider = _no_hosts
+_DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443}
+
+
+def set_deny_provider(fn) -> None:
+    """fn() -> iterable of URLs / `host:port` entries refused while offline even when the host is loopback."""
+    global _deny_provider
+    _deny_provider = fn
+
+
+def _endpoint_of(entry):
+    """(host, port) of a configured entry, or None. A URL without a port takes its scheme's default port."""
+    s = str(entry or "").strip()
+    h = host_of(s)
+    if not h:
+        return None
+    scheme = s.split("://", 1)[0].lower() if "://" in s else ""
+    rest = s.split("://", 1)[1] if "://" in s else s
+    rest = rest.split("/", 1)[0].rsplit("@", 1)[-1]
+    port = None
+    if rest.startswith("["):
+        tail = rest.split("]", 1)[1] if "]" in rest else ""
+        port = tail[1:] if tail.startswith(":") else None
+    elif rest.count(":") == 1:
+        port = rest.split(":", 1)[1]
+    try:
+        p = int(port) if port else _DEFAULT_PORTS.get(scheme)
+    except ValueError:
+        return None
+    if p is None:
+        return None
+    ip = _norm_ip(h)
+    return (str(ip) if ip is not None else h, p)
+
+
+def _is_loopback(h: str) -> bool:
+    ip = _norm_ip(h)
+    if ip is not None:
+        return ip.is_loopback or ip.is_unspecified
+    return h in LOOPBACK_NAMES or h.endswith(".localhost")
+
+
+def denied(host, port) -> bool:
+    """True when (host, port) is a deny-listed endpoint (refused offline even on loopback)."""
+    if host is None or port is None:
+        return False
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        return False
+    h = str(host).strip().strip("[]").lower().rstrip(".")
+    ip = _norm_ip(h)
+    h = str(ip) if ip is not None else h
+    try:
+        entries = list(_deny_provider() or ())
+    except Exception:  # noqa: BLE001 -- a broken deny provider denies nothing extra; the per-call-site
+        entries = []    # offline_guard checks still refuse the clients they list
+    for e in entries:
+        ep = _endpoint_of(e)
+        if ep is None or ep[1] != port:
+            continue
+        if ep[0] == h or (_is_loopback(ep[0]) and _is_loopback(h)):
+            return True
+    return False
+
+
+def loop_is_guarded(loop=None) -> bool:
+    """rc13 (review A, F3): True when `loop` (default: the running loop) is an asyncio loop whose sock_connect is the
+    guarded one. uvloop's Loop is not a BaseEventLoop: its connects and lookups never reach the patched methods."""
+    if loop is None:
+        loop = asyncio.get_running_loop()
+    if not isinstance(loop, asyncio.BaseEventLoop):
+        return False
+    # The class that supplies sock_connect must be one install() patched. Checked by CLASS, not by a marker on the
+    # function: another wrapper installed later on the same class (a test netguard) still calls ours inside.
+    owner = next((c for c in type(loop).__mro__ if "sock_connect" in c.__dict__), None)
+    return owner in _guarded_loop_classes
+
+
+def assert_loop_guarded(loop=None) -> None:
+    """Refuse to serve on an event loop the guard cannot see (call from the app's startup)."""
+    if _installed and not loop_is_guarded(loop):
+        lp = loop or asyncio.get_running_loop()
+        owner = next((c for c in type(lp).__mro__ if "sock_connect" in c.__dict__), None)
+        raise RuntimeError("%s: the event loop %r is not guarded by transport_guard (uvloop?); run uvicorn with "
+                           "--loop asyncio [sock_connect from %r, marker %r]"
+                           % (REASON, type(lp).__name__, getattr(owner, "__qualname__", owner),
+                              getattr(getattr(owner, "__dict__", {}).get("sock_connect"), "_bifrost_transport_guard",
+                                      None)))
 
 
 def _forced() -> bool:
@@ -183,7 +287,7 @@ def _record(host, port, where) -> None:
 
 def check(host, port=None, where="connect") -> None:
     """Raise OfflineNoOutbound when the router is offline and `host` is not allowed. Otherwise return."""
-    if not active() or allowed(host):
+    if not active() or (allowed(host) and not denied(host, port)):
         return
     _record(host, port, where)
     key = (str(host), where)
@@ -253,8 +357,10 @@ def install() -> bool:
             async def sock_connect(self, sock, address):
                 _addr(address, "loop.sock_connect")
                 return await orig(self, sock, address)
+            sock_connect._bifrost_transport_guard = True
             return sock_connect
         cls.sock_connect = _wrap(orig)
+        _guarded_loop_classes.add(cls)
     _installed = True
     return True
 
