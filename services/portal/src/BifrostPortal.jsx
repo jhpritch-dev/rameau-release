@@ -117,7 +117,7 @@ const COMPARE_TIERS = [
 const COMPARE_TIMEOUT_MS = 60000;
 
 const KB          = "/kb";
-const INHOUSE     = "/retriever";  // Bifrost-side inhouse_pk retriever (C1.1)
+const INHOUSE     = "/retriever";  // the local knowledge-base retriever (C1.1)
 
 const KB_SUPPORTED = [".pdf", ".docx", ".md", ".txt"];
 
@@ -881,7 +881,7 @@ async function fetchTelemetry() {
 //
 // CANONICAL HOME is the Router itself (one probe regardless of how many browser tabs are
 // open). Until that ships, this runs client-side. See paste-pack:
-//   v:\AI_Cloud\inhouse\pk\dispatch-journal\PASTEPACK-fleet-probe-backend.md   (TODO -- protected backend)
+//   (a private design note: fleet probe backend -- TODO, protected backend)
 
 // PACKET-80 Option C (2026-08-21, John approved): the probe is SPLIT into two cadences.
 //
@@ -3743,7 +3743,7 @@ function LiveProbePanel({ probe, status }) {
 // SPEC + STUB. A TRUE live fan-out needs a per-dispatch event stream (orchestrator emits
 // leaf-start / leaf-token / leaf-done / assembly events) that the backend does NOT expose
 // yet. Building it for real is a PROTECTED backend addition -- proposed in paste-pack:
-//   v:\AI_Cloud\inhouse\pk\dispatch-journal\PASTEPACK-fanout-stream-backend.md   (TODO)
+//   (a private design note: fan-out stream backend -- TODO)
 // Until that stream exists, leaf LIVENESS is real (the fleet probe) and last-event metadata
 // is best-effort from /telemetry/recent; streamed output + throughput + assembly are STUBBED
 // and labelled as such -- we do not fake a stream we don't have.
@@ -5587,7 +5587,7 @@ function ConverseSurface({ status, ag }) {
       let localDocsUsed = 0;
       let localContextPrefix = "";
       if (useKb) try {
-        // C1.1: LOCAL+RAG queries inhouse_pk via Bifrost retriever, not bifrost-kb (RFP).
+        // C1.1: LOCAL+RAG queries the local retriever, not bifrost-kb (RFP).
         const inhouseHeaders = { "Content-Type": "application/json" };
         if (activeNs?.project) inhouseHeaders["X-Bifrost-Project"] = activeNs.project;
         const inhouseRes = await fetch(`${INHOUSE}/retrieve`, {
@@ -5598,14 +5598,14 @@ function ConverseSurface({ status, ag }) {
             top_k: 5,
           }),
         });
-        if (!inhouseRes.ok) throw new Error(`inhouse retriever ${inhouseRes.status}`);
+        if (!inhouseRes.ok) throw new Error(`local retriever ${inhouseRes.status}`);
         const inhouseData = await inhouseRes.json();
         if (inhouseData.chunks?.length) {
           localDocsUsed = inhouseData.chunks.length;
-          localContextPrefix = `Use this context from the inhouse knowledge base:\n\n${inhouseData.chunks.map(c => `[${c.source}]\n${c.text}`).join("\n\n---\n\n")}\n\nQuestion: `;
+          localContextPrefix = `Use this context from the local knowledge base:\n\n${inhouseData.chunks.map(c => `[${c.source}]\n${c.text}`).join("\n\n---\n\n")}\n\nQuestion: `;
         }
       } catch (e) {
-        console.warn("inhouse retriever unavailable:", e);
+        console.warn("local retriever unavailable:", e);
         /* fall through -- Igor answers without context */
       }
       const localHistory = messages.filter(m => !m.streaming).map(m => ({ role: m.role, content: m.content }));
@@ -7008,7 +7008,7 @@ const MAINT_SERVICES = [
   { name: "Broadcaster",       url: "/broadcaster/system/status" },
   { name: "Arbiter",           url: "/arbiter/mode" },
   { name: "Bifrost-kb",        url: "/kb/health" },
-  // Inhouse Retriever removed 2026-07-09: decommissioned (task Disabled, /retriever->Bifrost:8092 dead,
+  // Local retriever removed 2026-07-09: decommissioned (task Disabled, /retriever->Bifrost:8092 dead,
   // RAG served by /kb :8091). Was a persistent false DOWN. Standalone retriever superseded by the KB service.
   { name: "Dispatcher",        url: "/dispatcher/health" },
   { name: "Prometheus",        url: "/prom/-/ready" },

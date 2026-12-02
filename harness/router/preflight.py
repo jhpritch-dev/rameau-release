@@ -18,9 +18,9 @@ Two config-of-record failures have each cost a deploy:
     and the first request routing to it raises KeyError in main.py. Gate 2 catches
     that at build time instead.
 
-config_audit.py (in the autoagent repo) DETECTED the old fallback drift daily and exited
+config_audit.py (in the orchestrator repo) DETECTED the old fallback drift daily and exited
 Nothing ENFORCED it, so an image could still be built with a poisoned DR fallback. This
-script is the enforcer, and it is deliberately self-contained: no autoagent import, so it
+script is the enforcer, and it is deliberately self-contained: no orchestrator import, so it
 runs from a clean checkout of this repo alone.
 
 Usage

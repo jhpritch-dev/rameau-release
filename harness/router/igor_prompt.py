@@ -96,8 +96,8 @@ heredocs, $(...) substitution, or apt. Bash does not have Get-ChildItem,
 Invoke-WebRequest, or Set-Content.
 
 Cross-machine writes:
-- Bifrost/Hearth -> shared paths via mapped drive: V:\\AI_Cloud\\...
-  (which is F:\\Documents\\AI_Cloud\\... on Hearth itself).
+- Bifrost/Hearth -> shared paths via the mapped shared drive
+  (a local folder on Hearth itself).
 - Forge -> Hearth SMB is not mounted by default. If a Forge command needs to
   write to V:, either mount cifs first, or write locally on Forge then
   rsync/scp to Hearth. Never invent paths like /mnt/shared/V:/.

@@ -1,6 +1,6 @@
 """
 RAG injection for bifrost-igor (v97 Path 2).
-Opens inhouse chromadb persist dir directly (read-only), embeds query via
+Opens the knowledge-base chromadb persist dir directly (read-only), embeds query via
 Forge nomic-embed-text, retrieves top-k from configured collections.
 
 kb_runner remains canonical writer. Router is reader-only.

@@ -1,4 +1,4 @@
-# Line-ending policy (#143, 2026-08-17). Mirrors the #139 fix already in autoagent.
+# Line-ending policy (#143, 2026-08-17). Mirrors the #139 fix in a sibling repository.
 #
 # Without `text=auto` the stored form of every file depends on each machine's local
 # core.autocrlf setting, so the same file lands in the index as LF from one host and CRLF
@@ -26,7 +26,7 @@
 # NOTE (#143): this entry is why `* text=auto` above is safe. fleet_config.json is the
 # ONE file whose index form is CRLF, and it is deliberate -- `-text` exempts it from
 # renormalisation. Verified 2026-08-17: it is also the ONLY file in this repo carrying a
-# git attribute, and the repo has NO POSTIMAGE/PREIMAGE/.diff ceremony files (autoagent's
+# git attribute, and the repo has NO POSTIMAGE/PREIMAGE/.diff ceremony files (the sibling repository's
 # .gitattributes protects those; bifrost-router has none), so nothing else needs exempting.
 # If byte-exact files are ever added here, give them `-text` BEFORE committing them.
 fleet_config.json -text

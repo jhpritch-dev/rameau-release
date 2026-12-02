@@ -2073,7 +2073,7 @@ async def _evict_decomposer_model() -> None:
 
 
 # 2026-09-11: PROFILE policies (John: RESEARCH, ORCH, CODING, GENERAL are "fleet members plus eviction"). Names
-# match autoagent profiles.json. A job may carry one; None = no profile.
+# match the orchestrator's profiles.json. A job may carry one; None = no profile.
 _AUTOPILOT_PROFILES = ("research", "orchestrator", "coding", "general")
 
 
