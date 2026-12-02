@@ -1,0 +1,155 @@
+{
+ "_doc": "Doc-claim registry (rc12). Each guarantees-section sentence that carries an absolute word, with the tests that prove it. Checked by tools/check_claims.py (CI). Edit the text here when the doc sentence changes.",
+ "claims": [
+  {
+   "id": "G-LOCAL-1",
+   "doc": "README.md",
+   "text": "**The guarantee is the `local` directive and the offline modes, not detection.** For data that must never leave your machine, send the request with **`X-Bifrost-Egress: local`**, or run the router in an **offline mode**:",
+   "tests": [
+    "harness/router/tests/test_rc3_egress_matrix.py::test_a_held_request_never_reaches_a_cloud_tier",
+    "harness/router/tests/test_rc3_egress_matrix.py::test_control_the_same_rig_reaches_cloud_when_nothing_is_held",
+    "harness/router/tests/test_c171_direct_address_egress_hold.py::test_egress_local_directive_reroutes_a_direct_cloud_address",
+    "harness/router/tests/test_rc8_review7_fixes.py::test_slash_ap_carries_the_hold",
+    "harness/router/tests/test_rc4_review3_fixes.py::test_cloud_leg_refusal_holds_a_held_graph_and_passes_a_local_tier",
+    "harness/router/tests/test_rc4_review3_fixes.py::test_held_request_gets_no_web_search",
+    "harness/router/tests/test_rc7_review6_fixes.py::test_offline_modes_have_no_cloud_tier",
+    "services/router/tests/test_rc7_image_fixes.py::test_image_offline_mode_has_no_cloud_tier",
+    "services/router/tests/test_rc8_image_fixes.py::test_offline_two_pass_never_reaches_a_cloud_reviewer"
+   ]
+  },
+  {
+   "id": "G-LOCAL-2",
+   "doc": "README.md",
+   "text": "- **`X-Bifrost-Egress: local`** (any value other than exactly `cloud`): the request has no cloud tier in its cascade, its TWO_PASS review is not run, its AUTOPILOT legs (including `/ap` and `/autopilot` typed in chat, from rc8) refuse every cloud leg, and it runs no web search -- whatever it contains.",
+   "tests": [
+    "harness/router/tests/test_rc3_egress_matrix.py::test_a_held_request_never_reaches_a_cloud_tier",
+    "harness/router/tests/test_rc3_egress_matrix.py::test_control_the_same_rig_reaches_cloud_when_nothing_is_held",
+    "harness/router/tests/test_c171_direct_address_egress_hold.py::test_egress_local_directive_reroutes_a_direct_cloud_address",
+    "harness/router/tests/test_rc8_review7_fixes.py::test_slash_ap_carries_the_hold",
+    "harness/router/tests/test_rc4_review3_fixes.py::test_cloud_leg_refusal_holds_a_held_graph_and_passes_a_local_tier",
+    "harness/router/tests/test_rc4_review3_fixes.py::test_held_request_gets_no_web_search"
+   ]
+  },
+  {
+   "id": "G-OFFLINE-1",
+   "doc": "README.md",
+   "text": "**no cloud tier and no outbound web request, on every path.** No cascade lists a cloud tier; the image's TWO_PASS never runs its cloud review (rc8); and the published source makes no web search or page fetch -- the enrichment search, `content_fetch`, `GET`/`POST /search`, `POST /fetch` (403 `OFFLINE_NO_OUTBOUND`) and the tool loop's `web_search` tool are all refused (rc8), and so are the GitHub webhook's PR fetch and comment and the Langfuse trace export (rc9), and so is the tool loop's Home Assistant breach webhook (rc10) and the LangSmith / LangChain trace upload (rc11; see \"Outbound clients\" below).",
+   "tests": [
+    "harness/router/tests/test_rc7_review6_fixes.py::test_offline_modes_have_no_cloud_tier",
+    "services/router/tests/test_rc7_image_fixes.py::test_image_offline_mode_has_no_cloud_tier",
+    "services/router/tests/test_rc8_image_fixes.py::test_offline_two_pass_never_reaches_a_cloud_reviewer",
+    "harness/router/tests/test_rc8_review7_fixes.py::test_offline_enrichment_no_outbound",
+    "harness/router/tests/test_rc8_review7_fixes.py::test_offline_search_and_fetch_endpoints_no_outbound",
+    "harness/router/tests/test_rc8_review7_fixes.py::test_offline_content_fetch_no_outbound",
+    "harness/router/tests/test_rc9_review8_fixes.py::test_webhook_refused_offline_with_no_outbound",
+    "harness/router/tests/test_rc9_review8_fixes.py::test_langfuse_export_is_off_offline",
+    "harness/router/tests/test_rc10_review9_fixes.py::test_ha_notify_skipped_offline",
+    "harness/router/tests/test_rc11_review10_fixes.py::test_b5_langsmith_sends_nothing_offline",
+    "harness/router/tests/test_rc12_transport_guard.py::test_router_installs_the_guard_and_offline_refuses_a_planted_call",
+    "services/router/tests/test_rc12_image_transport_guard.py::test_image_offline_refuses_every_planted_client_and_online_does_not"
+   ]
+  },
+  {
+   "id": "G-ARBITER-1",
+   "doc": "README.md",
+   "text": "In the published source the Arbiter follower **never moves the router out of an offline mode**, whoever set it -- the configured mode, an earlier Arbiter confirm or `POST /mode` (rc9; rc8 covered only `POST /mode`).",
+   "tests": [
+    "harness/router/tests/test_rc8_review7_fixes.py::test_operator_offline_mode_survives_the_arbiter_poll",
+    "harness/router/tests/test_rc9_review8_fixes.py::test_follower_never_lifts_an_offline_mode_it_did_not_set_by_post",
+    "harness/router/tests/test_rc8_review7_fixes.py::test_arbiter_may_still_move_into_and_between_offline_modes"
+   ]
+  },
+  {
+   "id": "G-CONTROL-1",
+   "doc": "README.md",
+   "text": "- **Control endpoints need a token.** `POST /mode`, `POST /strategy` and the chat command `/review on|off` change routing for every later request, so they require the header `X-Bifrost-Control` matching `BIFROST_CONTROL_TOKEN`: with no token configured they answer **503** (closed), with a wrong or missing header **401** -- in both trees (the image from rc8).",
+   "tests": [
+    "services/router/tests/test_rc8_image_fixes.py::test_control_endpoints_need_the_token",
+    "harness/router/tests/test_rc9_review8_fixes.py::test_arbiter_mutating_endpoints_need_the_token",
+    "harness/router/tests/test_rc9_review8_fixes.py::test_review_command_with_the_token_changes_the_strategy",
+    "harness/router/tests/test_airgap_off_gate.py::test_off_with_no_token_configured_fails_closed_503",
+    "harness/router/tests/test_airgap_off_gate.py::test_off_without_header_is_401_and_changes_nothing"
+   ]
+  },
+  {
+   "id": "G-RN-LOCAL-1",
+   "doc": "RELEASE-NOTES-v1.1.md",
+   "text": "**The guarantee is the `X-Bifrost-Egress: local` directive and the offline modes** (`WORKSHOP_OFFLINE` in both trees, `JARVIS_OFFLINE` and `BIFROST_AIR_GAPPED=true` in the published source): a request held by the directive, or any request in an offline mode, has no cloud tier on the tested paths, whatever it contains;",
+   "tests": [
+    "harness/router/tests/test_rc3_egress_matrix.py::test_a_held_request_never_reaches_a_cloud_tier",
+    "harness/router/tests/test_rc3_egress_matrix.py::test_control_the_same_rig_reaches_cloud_when_nothing_is_held",
+    "harness/router/tests/test_c171_direct_address_egress_hold.py::test_egress_local_directive_reroutes_a_direct_cloud_address",
+    "harness/router/tests/test_rc8_review7_fixes.py::test_slash_ap_carries_the_hold",
+    "harness/router/tests/test_rc4_review3_fixes.py::test_cloud_leg_refusal_holds_a_held_graph_and_passes_a_local_tier",
+    "harness/router/tests/test_rc4_review3_fixes.py::test_held_request_gets_no_web_search",
+    "harness/router/tests/test_rc7_review6_fixes.py::test_offline_modes_have_no_cloud_tier",
+    "services/router/tests/test_rc7_image_fixes.py::test_image_offline_mode_has_no_cloud_tier",
+    "services/router/tests/test_rc8_image_fixes.py::test_offline_two_pass_never_reaches_a_cloud_reviewer"
+   ]
+  },
+  {
+   "id": "G-RN-OFFLINE-1",
+   "doc": "RELEASE-NOTES-v1.1.md",
+   "text": "An offline mode or air-gap also means **no outbound web request on any path** (rc8): no web search enrichment, `content_fetch`, `/search`, `/fetch` or tool-loop `web_search`, no GitHub webhook PR fetch or comment and no Langfuse trace export (rc9), no Home Assistant breach webhook (rc10), no LangSmith / LangChain trace upload even when the operator's environment turns tracing on (rc11), and the image's TWO_PASS never runs its cloud review.",
+   "tests": [
+    "harness/router/tests/test_rc7_review6_fixes.py::test_offline_modes_have_no_cloud_tier",
+    "services/router/tests/test_rc7_image_fixes.py::test_image_offline_mode_has_no_cloud_tier",
+    "services/router/tests/test_rc8_image_fixes.py::test_offline_two_pass_never_reaches_a_cloud_reviewer",
+    "harness/router/tests/test_rc8_review7_fixes.py::test_offline_enrichment_no_outbound",
+    "harness/router/tests/test_rc8_review7_fixes.py::test_offline_search_and_fetch_endpoints_no_outbound",
+    "harness/router/tests/test_rc8_review7_fixes.py::test_offline_content_fetch_no_outbound",
+    "harness/router/tests/test_rc9_review8_fixes.py::test_webhook_refused_offline_with_no_outbound",
+    "harness/router/tests/test_rc9_review8_fixes.py::test_langfuse_export_is_off_offline",
+    "harness/router/tests/test_rc10_review9_fixes.py::test_ha_notify_skipped_offline",
+    "harness/router/tests/test_rc11_review10_fixes.py::test_b5_langsmith_sends_nothing_offline",
+    "harness/router/tests/test_rc12_transport_guard.py::test_router_installs_the_guard_and_offline_refuses_a_planted_call",
+    "services/router/tests/test_rc12_image_transport_guard.py::test_image_offline_refuses_every_planted_client_and_online_does_not"
+   ]
+  },
+  {
+   "id": "G-RN-OUTBOUND-1",
+   "doc": "RELEASE-NOTES-v1.1.md",
+   "text": "The README lists every outbound client and what an offline mode does with it.",
+   "tests": [
+    "harness/router/tests/test_rc8_review7_fixes.py::test_offline_enrichment_no_outbound",
+    "harness/router/tests/test_rc8_review7_fixes.py::test_offline_search_and_fetch_endpoints_no_outbound",
+    "harness/router/tests/test_rc8_review7_fixes.py::test_offline_content_fetch_no_outbound",
+    "harness/router/tests/test_rc9_review8_fixes.py::test_webhook_refused_offline_with_no_outbound",
+    "harness/router/tests/test_rc9_review8_fixes.py::test_langfuse_export_is_off_offline",
+    "harness/router/tests/test_rc10_review9_fixes.py::test_ha_notify_skipped_offline",
+    "harness/router/tests/test_rc11_review10_fixes.py::test_b5_langsmith_sends_nothing_offline",
+    "harness/router/tests/test_rc12_transport_guard.py::test_router_installs_the_guard_and_offline_refuses_a_planted_call",
+    "services/router/tests/test_rc12_image_transport_guard.py::test_image_offline_refuses_every_planted_client_and_online_does_not"
+   ]
+  },
+  {
+   "id": "G-RN-ARBITER-1",
+   "doc": "RELEASE-NOTES-v1.1.md",
+   "text": "The Arbiter follower never moves the published source out of an offline mode, whoever set it (rc9).",
+   "tests": [
+    "harness/router/tests/test_rc8_review7_fixes.py::test_operator_offline_mode_survives_the_arbiter_poll",
+    "harness/router/tests/test_rc9_review8_fixes.py::test_follower_never_lifts_an_offline_mode_it_did_not_set_by_post",
+    "harness/router/tests/test_rc8_review7_fixes.py::test_arbiter_may_still_move_into_and_between_offline_modes"
+   ]
+  },
+  {
+   "id": "G-RN-DETECT-1",
+   "doc": "RELEASE-NOTES-v1.1.md",
+   "text": "It cannot promise to recognise every credential format.",
+   "tests": [
+    "harness/router/tests/test_rc12_generated_matrix.py::test_generated_cell",
+    "harness/router/tests/test_rc12_generated_matrix.py::test_coverage_every_readme_example_has_a_generated_claim"
+   ]
+  },
+  {
+   "id": "G-RN-LEAK-1",
+   "doc": "RELEASE-NOTES-v1.1.md",
+   "text": "**The leak check is a second detection layer, not a guarantee.** Use the directive or an offline mode for data that must never leave.",
+   "tests": [
+    "harness/router/tests/test_rc12_generated_matrix.py::test_generated_cell",
+    "harness/router/tests/test_rc5_review4_fixes.py::test_leak_check_off_logs_and_sends_control",
+    "harness/router/tests/test_rc3_egress_matrix.py::test_a_held_request_never_reaches_a_cloud_tier"
+   ]
+  }
+ ]
+}

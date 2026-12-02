@@ -13,7 +13,7 @@ and one of them moves COMPLEX traffic to a paid tier.
    the image's COMPLEX cascade in those modes was `3-gemini` (Gemini 2.5 Flash). `3-gemini` is
    retired; the cascade is now `3-claude` (`claude-sonnet-4-5`), the tier FRONTIER already used,
    and the TWO_PASS reviewer for COMPLEX follows it. Cost per COMPLEX request rises.
-   **A deployment with only a Gemini key fails every COMPLEX request in those modes.** Set
+   **A deployment with only a Gemini key fails the COMPLEX requests in those modes.** Set
    `ANTHROPIC_API_KEY`, or restore Gemini: add a `T3_GEMINI` entry back to `TIER_BACKENDS` in
    `services/router/config.py` (`type: openai_compat`, `provider: gemini`,
    `model: gemini-2.5-flash`) and put `Tier.T3_GEMINI` back at the head of those COMPLEX cascades.
@@ -24,12 +24,12 @@ and one of them moves COMPLEX traffic to a paid tier.
    **503 `EGRESS_HOLD_NO_LOCAL_TIER`** where v1.0 sent it to the cloud. To keep such callers
    working: add a local tier to those cascades, exempt the caller with
    `BIFROST_PRIVACY_EXEMPT_SOURCES`, or set `BIFROST_PRIVACY_FILTER=off`.
-3. **TWO_PASS replies end with the backend's real `finish_reason`** instead of always `stop`.
+3. **TWO_PASS replies end with the backend's real `finish_reason`** instead of a fixed `stop`.
 4. **A credential the patterns recognise is refused at the cloud boundary** — the leak check, on by
    default. In the image this covers exempt sources and `BIFROST_PRIVACY_FILTER=off` too; in the
    published source recognised credentials are masked and anything recognised that is left is
    refused. It is detection, not a guarantee (see "What is guaranteed" below). `BIFROST_EGRESS_LEAK_ENFORCE=0` logs instead (a payload
-   nested too deep to read is refused whatever the setting -- in the image too from rc10). Credential detection reads values, not
+   nested too deep to read is refused with the leak check on or off -- in the image too from rc10). Credential detection reads values, not
    code: `await getToken()`, `response.token`, `${{ secrets.X }}`, `$(openssl rand ...)` and bare
    checksums do not count -- a 114-snippet corpus of ordinary developer text must pass untouched.
 
@@ -55,7 +55,8 @@ Published source (`harness/router/`) only:
    enrichment, `content_fetch`, `/search`, `/fetch` or tool-loop `web_search`, no GitHub webhook PR fetch
    or comment and no Langfuse trace export (rc9), no Home Assistant breach webhook (rc10), no LangSmith /
    LangChain trace upload even when the operator's environment turns tracing on (rc11), and the image's
-   TWO_PASS never runs its cloud review. The
+   TWO_PASS never runs its cloud review. From rc12 a transport-level guard in both trees refuses an offline
+   connection to any host other than loopback and the configured local hosts, whichever client makes it. The
    README lists every outbound client and what an offline mode does with it. `POST /mode` is memory-only; **`BIFROST_AIR_GAPPED=true` in the
    environment is the durable switch** and the recommended one. The Arbiter follower never moves the
    published source out of an offline mode, whoever set it (rc9). `POST /mode`, `POST /strategy` and
@@ -72,11 +73,11 @@ Use the directive or an offline mode for data that must never leave. Report a mi
 SECURITY.md describes.
 
 **The failure it addresses.** The router could send a prompt to a cloud tier in two ways: the
-cascade for its band named one, or every local tier before it failed. A prompt containing a
+cascade for its band named one, or each local tier before it failed. A prompt containing a
 password, a private address or a home-directory path could leave the machine without anyone
 choosing that — after one local outage.
 
-**What it does now.** Before dispatch the router scans every string in the request — every
+**What it does now.** Before dispatch the router scans each string in the request — each
 message, nested tool results, tool-call arguments as a string or an object, and the tool
 definitions — for private material: provider keys in current and legacy formats, credential
 assignments (`DB_PASSWORD=...`, `OPENAI_API_KEY=...`, `client_secret: ...`), `Authorization`
@@ -85,20 +86,23 @@ link-local, CGNAT and IPv6 unique-local addresses, hosts on private DNS suffixes
 `.local`, `.lan`, ...), user home paths, UNC paths, e-mail addresses, and the words in
 `BIFROST_PRIVACY_TERMS`. Credential assignments include camelCase and glued keys
 (`clientSecret`, `PGPASSWORD`), PHP/Ruby hashes, long command-line flags (`--password X`) and short
-literals (`password=admin`). On a match every cloud tier is dropped and the request is served
+literals (`password=admin`). On a match the cloud tiers are dropped and the request is served
 locally; with no local tier left the answer is **503 `EGRESS_HOLD_NO_LOCAL_TIER`** (the same
 code on `/v1/chat/completions` and, in the published source, `/v1/messages`). A message the
 scanner cannot read is held as `SCAN_ERROR`. `X-Bifrost-Egress: local` forces the hold; any value
 other than exactly `cloud` counts as `local` -- including an empty value or an empty item (`cloud,`)
--- and every field of a repeated header is read.
+-- and each field of a repeated header is read.
 
 **Text inside another string (rc8).** A string holding a JSON object or array (a tool call's
 `arguments`) is decoded and scanned, and masked through its decoded structure; a literal `\n`, `\t` or
-`\r` is a line break for credential assignments, Dockerfile `ENV`, PHP `define` and `Authorization`. Also
+`\r` is a line break for credential assignments, Dockerfile `ENV`, PHP `define` and `Authorization`. From rc12
+the hold, the mask and the leak check read one canonical set of views (line endings normalised, each escape level
+decoded, mapped back to the original), and a cleanly quoted value is masked to its closing quote while any other
+value is masked to the end of its line. Also
 rc8: `Authorization` written as a JSON key, a dict, a subscript or a `Header.Set` call; a base64 private
 key (kubeconfig `client-key-data`); a Slack webhook URL; an AWS secret behind its console label; and type
 annotations (`password: SecretStr`, `apiKey: ApiKey;`) no longer hold. The image's TWO_PASS review answers
-the same leak check as every other cloud dispatch, at review time. `/autopilot/submit` decides the hold on
+the same leak check as the other cloud dispatches, at review time. `/autopilot/submit` decides the hold on
 the body's `prompt` and `system` as well as its messages.
 
 **The leak check.** Separately from the filter, the router refuses to send a cloud tier a payload that
@@ -108,23 +112,23 @@ except for a payload nested more than 32 levels deep, which is refused as `SCAN_
 
 The README section "Keeping private requests local" is the contract: a table of what the filter
 catches, what it deliberately lets through (example domains, placeholders, templates, code), its
-known misses and known false positives — every row backed by a test.
+known misses and known false positives — each row backed by a test.
 
 **Where the hold is tested.** Only where a test drives it. The image: the cascade and TWO_PASS on
-`/v1/chat/completions`. The published source: a matrix test over every strategy (INTERACTIVE,
-TWO_PASS, PIPELINE, FANOUT, AUTOPILOT) × every way of addressing a tier (the classifier's cascade,
+`/v1/chat/completions`. The published source: a matrix test over each strategy (INTERACTIVE,
+TWO_PASS, PIPELINE, FANOUT, AUTOPILOT) × each way of addressing a tier (the classifier's cascade,
 `X-Tier-Override` and model aliases to local and to cloud tiers, `/v1/messages`, and the A2A
 endpoint) × with and without tools × held by content and by directive; plus `/autopilot/submit`,
 AUTOPILOT legs including the leg tool loop, knowledge-base enrichment (the request is decided again
-after KB text is added), web search (never run for a held request — neither the enrichment search
+after KB text is added), web search (not run for a held request — neither the enrichment search
 nor the tool loop's `web_search` tool), the leak check on chat, `/v1/messages`, the TWO_PASS review
 and AUTOPILOT legs, and repeated `X-Bifrost-Egress` fields. Streaming, `/v1/completions`,
 slash commands other than `/ap` and `/autopilot` (tested from rc8) and anything else not listed are **best effort**: they share the routing code, but
 no test covers them.
 
-**Masking, published source.** Every request the published source does send to a cloud tier has
+**Masking, published source.** Each request the published source does send to a cloud tier has
 its credentials masked first, with the same shape definitions the hold uses (`egress_shapes.py`),
-in every string the hold reads (content of any shape, nested tool results, tool-call arguments as a
+in each string the hold reads (content of any shape, nested tool results, tool-call arguments as a
 string or an object, message `name`, tool definitions) — so a request let out by
 `X-Bifrost-Egress: cloud` on a direct address, an exempt source, or with the filter off does not carry
 a pasted `.env` the patterns recognise in the clear, and the leak check refuses any recognised
@@ -145,16 +149,16 @@ A tier can declare `"thinking": True` or `"thinking": False` in `config.py`; a r
 list-of-parts `content` is converted to ollama's string-plus-images form, and `finish_reason`
 is `length` or `stop`. Tiers that declare nothing and requests that send nothing take the v1.0
 `/v1` path; no tier in the shipped `config.py` declares one. Model templates that ignore "off"
-go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models never receive `think: false`.
+go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models do not receive `think: false`.
 
 ## Fixes
 
 - **Empty answers from reasoning models, with streaming only (native path).** An all-reasoning
   reply that stopped of its own accord now comes back as the answer with and without streaming,
-  never when it was cut off by the token limit.
+  and not when it was cut off by the token limit.
 - **Truncated TWO_PASS answers looked complete.** TWO_PASS forwards the backend's real
   `finish_reason`, including when the cloud review fails and the draft was cut off.
-- **A native stream that ended without a final line never finished.** If ollama's `/api/chat`
+- **A native stream that ended without a final line did not finish.** If ollama's `/api/chat`
   stream closes without its `done` line, the router still sends a finish chunk (`stop`) and
   `[DONE]`.
 - **A bookkeeping error re-ran a finished request.** A metrics failure after a tier had answered
@@ -197,13 +201,13 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models never receive `think: false`.
   (`foo@bar.baz`), a four-part version without an operator or `v`, container or cluster addresses,
   and a pagination cursor named like a token (`nextPageToken`).
 - **Best effort, untested:** the hold on streaming responses, `/v1/completions`, slash commands other than `/ap` / `/autopilot` and
-  any path not listed under "Where the hold is tested".
+  the paths not listed under "Where the hold is tested".
 
 ## Verification
 
-Every finding of the independent reviews of this release is fixed or documented here, and the pull
+Each finding of the independent reviews of this release is fixed or documented here, and the pull
 request's description maps each one to its fix and test. Each new behaviour has a control test that
-must come out the other way. The matrix test drives every strategy × every way of addressing a
+must come out the other way. The matrix test drives each strategy × each way of addressing a
 tier (now including the A2A endpoint) × with and without tools × held private prompt and `local`
 directive, asserting that no cloud tier is ever dispatched, with a control leg proving the same rig
 does reach cloud when nothing is held. A pasted `.env` of twenty lines is tested both ways: held,
@@ -212,15 +216,22 @@ Credential detection is held to a false-positive budget -- 114 ordinary develope
 written by the sixth reviewer, must pass with no hold and no mask change -- and to true-positive sets
 (rc6's 21 and the reviewer's 26 realistic leaks, including docker-compose and Kubernetes YAML and
 object-form tool calls) that must all hold and be fully masked. rc9 adds the eighth reviewer's corpora: 79
-ordinary snippets (no hold, no mask change, no refusal) and 67 realistic leaks in six contexts each (every
-claimed one held and never sent in clear). rc10 adds the ninth reviewer's: 74 ordinary snippets as content
+ordinary snippets (no hold, no mask change, no refusal) and 67 realistic leaks in six contexts each (each
+claimed one held and not sent in clear). rc10 adds the ninth reviewer's: 74 ordinary snippets as content
 and as tool-call arguments, and 42 leaks in nine contexts each (CRLF and double-escaped JSON among them), 41
-of them claimed and never sent in clear, plus every KEYVALUE / YAML / INI / HTTP-header row tested with LF,
-CRLF and escaped CRLF line ends and a punctuation fuzz of unquoted values under every override. rc11 adds
+of them claimed and not sent in clear, plus each KEYVALUE / YAML / INI / HTTP-header row tested with LF,
+CRLF and escaped CRLF line ends and a punctuation fuzz of unquoted values under each override. rc11 adds
 the tenth reviewer's: 82 ordinary snippets and 82 leaks in thirteen contexts each, including escaped and
-double-escaped JSON and a file cut off right after the value; every leak in a claimed format holds and is never
-sent in clear, each tested on the default path and under every documented override. A payload nested deeper than the scanners read is refused, tested from depth 28 to 40 under
-every override. A maintainer-only deny-list gate (`tools/scan_denylist.py`) runs in the pre-push hook
+double-escaped JSON and a file cut off right after the value; each leak in a claimed format holds and is not
+sent in clear, each tested on the default path and under each documented override. A payload nested deeper than the scanners read is refused, tested from depth 28 to 40 under
+each override. A maintainer-only deny-list gate (`tools/scan_denylist.py`) runs in the pre-push hook
 and in CI.
+rc12 generates the detection tests instead of collecting them: 132 claims parsed from the README's table, each in
+19 contexts, held on the default path and checked under each documented override with the leak check on and off,
+with a coverage test that fails on a context, claim or override that is defined and not used; a value fuzz over
+the full printable set in five syntaxes; reviewers 1-5's own probes frozen as fixtures; and a transport guard
+whose whole-suite run with offline forced records the connections the suite attempts. `tools/check_claims.py`
+(CI) fails when a guarantee sentence is not registered with a test, or an absolute word appears outside the
+guarantees.
 The test suite refuses any connection to a local or LAN service, so it cannot reach a real model
 server on the machine that runs it.

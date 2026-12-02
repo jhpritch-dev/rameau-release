@@ -677,6 +677,19 @@ jobs:
           python tools/check_never_block_shapes.py --self-test
           python tools/check_never_block_shapes.py
 
+      - name: every doc claim is registered, and absolutes stay in the guarantees
+        # v1.1.0-rc12. Reviews 7 to 10 each blocked on an absolute sentence in the docs that one
+        # counter-example falsified. tools/check_claims.py fails when an absolute word (never,
+        # every, always, whatever, any path, all paths) appears in README's privacy section,
+        # RELEASE-NOTES-v1.1.md or SECURITY.md outside a guarantees section; when a guarantees
+        # sentence carrying one is not in tools/claims_registry.json; when a registered claim
+        # is no longer in its document; or when a test a claim names does not exist. The
+        # self-test runs first and plants each of those failures on a copy.
+        run: |
+          set -euo pipefail
+          python tools/check_claims.py --self-test
+          python tools/check_claims.py
+
   images:
     name: build images
     runs-on: ubuntu-24.04
