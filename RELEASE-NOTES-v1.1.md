@@ -160,7 +160,12 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models do not receive `think: false`.
 - **AUTOPILOT: a leg still running after its wave timed out kept running without the `local` hold.** The hold
   was released when the graph returned, but a wave timeout shuts its executor down without waiting, so a late
   leg's next escalation could reach a free cloud tier unrefused. The hold now lasts until the last leg of the
-  graph finishes or is cancelled (`test_rc14_n1_late_leg_after_hold_release`).
+  graph finishes or is cancelled (`test_rc14_n1_late_leg_after_hold_release`). A leg is counted only once its
+  spec is built and it is submitted, so a leg that fails to start cannot keep the graph held; and a second hold
+  on the same graph id is counted, so an earlier run's last late leg cannot drop it
+  (`test_rc15_n1_review_fixes`).
+- **Offline, a `*.localhost` name with a service-name port answered port 0.** `getaddrinfo("x.localhost",
+  "http")` now gives the service's port from the local services database, still without the resolver.
 - **`POST /fleet/load` (published source) answered any caller when no admin key was configured.** It loads a
   model and rewrites `fleet_config.json`; it now needs `X-Bifrost-Control` in that case (503 when no token is
   set). The portal's model-load button sends neither header, so it is refused until one is configured.
