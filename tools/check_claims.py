@@ -19,8 +19,14 @@ THE RULE.
     in harness/router/tests/rc12_claims.py and run by test_rc12_generated_matrix.py (whose coverage tests fail on an
     example without a claim); this check covers the prose.
 
-SCOPE: README.md from "### Keeping private requests local" to the next `### ` heading; RELEASE-NOTES-v1.1.md and
-SECURITY.md whole. Whitespace is normalised; markdown emphasis is kept.
+  * rc13 (review A): an EGRESS CLAIM -- a sentence with a quantifier (no, all, any, nothing, guaranteed ...), an egress
+    verb (leave, sent, reach, stay, upload ...) and an egress subject (request, prompt, credential, data, trace ...) --
+    must be registered wherever it appears; inside a guarantees section so must any sentence with an egress verb and
+    subject. An absolute word outside a guarantees section passes only inside a registered claim.
+
+SCOPE: README.md, RELEASE-NOTES-v1.1.md and SECURITY.md, each WHOLE (rc12 read only the README's privacy section).
+Fenced code blocks are skipped; a paragraph break and each table row end a sentence. Whitespace is normalised;
+markdown emphasis is kept.
 
 One verdict line: `CLAIMS: PASS -- ...` (exit 0), `CLAIMS: FAIL -- N problem(s)` (exit 1) or
 `CLAIMS: CANNOT JUDGE -- ...` (exit 2: a document, a section anchor or the registry is missing).
@@ -28,7 +34,9 @@ One verdict line: `CLAIMS: PASS -- ...` (exit 0), `CLAIMS: FAIL -- N problem(s)`
 `--self-test` proves the check can fail before its PASS is believed: on a copy of the three documents and the
 registry it plants (1) an absolute word outside the guarantees section, (2) a registered claim reworded in its
 document, (3) a claim naming a test that does not exist, (4) an unregistered absolute sentence inside a guarantees
-section -- each must FAIL -- and (5) the unmodified copy must PASS.
+section, and (rc13) the four plants review A made: an absolute at the top of the README, a plain guarantee sentence
+with no absolute word, "All private requests stay local, guaranteed." outside the guarantees, and "No credential
+leaves on any route." in SECURITY.md -- each must FAIL -- and the unmodified copy must PASS.
 """
 import json
 import os
@@ -39,7 +47,18 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REGISTRY = os.path.join(ROOT, "tools", "claims_registry.json")
-ABS = re.compile(r"(?i)\b(?:never|every|always|whatever|any path|all paths)\b")
+ABS = re.compile(r"(?i)\b(?:never|every|always|whatever|any path|all paths|on any route|in all cases"
+                 r"|under no circumstances|impossible)\b")
+# rc13 (review A, docs 2): an EGRESS CLAIM -- a sentence that says what does or does not leave the machine -- is a claim
+# whether or not it uses one of the words above ("All private requests stay local", "No credential leaves").
+# A sentence is one when it has a quantifier, an egress verb and an egress subject. Inside a guarantees section any
+# sentence with an egress verb and subject is one ("A held request does not leave the machine").
+EGRESS_Q = re.compile(r"(?i)\b(?:never|every|always|whatever|all|any|no|nothing|none|guaranteed?|cannot|can't"
+                      r"|impossible)\b")
+EGRESS_V = re.compile(r"(?i)\b(?:leaves?|leaving|left the machine|sent|reach(?:es)?|stays?|uploaded|uploads?"
+                      r"|egress(?:es)?)\b")
+EGRESS_S = re.compile(r"(?i)\b(?:requests?|prompts?|credentials?|secrets?|passwords?|data|traffic|connections?"
+                      r"|payloads?|traces?)\b")
 DOCS = ("README.md", "RELEASE-NOTES-v1.1.md", "SECURITY.md")
 GUARANTEES = {
     "README.md": ("#### What is guaranteed, and what is detection", " #### "),
@@ -55,14 +74,25 @@ def norm(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+_FENCE = re.compile(r"(?ms)^```.*?^```[^\n]*$")
+_TABLE_ROW = re.compile(r"(?m)^\|.*\|[ \t]*$")
+
+
 def scoped(doc: str, text: str) -> str:
-    if doc == "README.md":
-        a = text.find("### Keeping private requests local")
-        if a < 0:
-            raise CannotJudge("README.md: no '### Keeping private requests local'")
-        b = text.find("\n### ", a + 10)
-        return text[a:b if b > 0 else len(text)]
-    return text
+    """rc13 (review A, docs 2): the WHOLE document (rc12 read only the README's privacy section). Fenced code blocks
+    are dropped (commands, not claims); each table row becomes its own sentence (it ends with a full stop)."""
+    if doc == "README.md" and "### Keeping private requests local" not in text:
+        raise CannotJudge("README.md: no '### Keeping private requests local'")
+    text = _FENCE.sub("", text)
+    text = _TABLE_ROW.sub(lambda m: "\n%s%s %s\n" % (CUT, m.group(0).rstrip(), CUT), text)
+    return re.sub(r"\n[ \t]*\n", "\n%s\n" % CUT, text)       # a paragraph ends a sentence
+
+
+CUT = "¶"     # a sentence boundary the markdown does not show: a paragraph break, either side of a table row
+
+
+def egress_claim(sentence: str) -> bool:
+    return bool(EGRESS_Q.search(sentence) and EGRESS_V.search(sentence) and EGRESS_S.search(sentence))
 
 
 def guarantee_span(doc: str, n: str):
@@ -80,7 +110,7 @@ def sentences(n: str, a: int, b: int):
     """(start, end) of each sentence of n[a:b]: split after `.`, `:` or `;` followed by a space and a capital, a
     list marker or a bold opener, and before each `- ` / `1. ` list item."""
     cuts = [a]
-    for m in re.finditer(r"(?<=[.;:])\s+(?=[A-Z*`(]|\d+\. |- )|\s(?=- \*\*|\d+\. \*\*)", n[a:b]):
+    for m in re.finditer(r"(?<=[.;:])\s+(?=[A-Z*`(]|\d+\. |- )|\s(?=- \*\*|\d+\. \*\*)|\s*" + CUT + r"\s*", n[a:b]):
         cuts.append(a + m.end())
     cuts.append(b)
     return [(cuts[i], cuts[i + 1]) for i in range(len(cuts) - 1) if cuts[i + 1] > cuts[i]]
@@ -134,19 +164,35 @@ def check(root=ROOT):
     for d in DOCS:
         n = texts[d]
         span = guarantee_span(d, n)
-        for m in ABS.finditer(n):
-            n_abs += 1
-            ctx = n[max(0, m.start() - 70): m.end() + 50]
-            if not span or not (span[0] <= m.start() < span[1]):
-                problems.append("%s: absolute word %r outside the guarantees section: ...%s..." % (d, m.group(0), ctx))
-        if span:
-            for a, b in sentences(n, *span):
-                if not ABS.search(n[a:b]):
-                    continue
-                hits = [m.start() for m in ABS.finditer(n, a, b)]
+
+        def registered(a, b):
+            return any(ca <= a + 2 and b - 2 <= cb for ca, cb in covered[d]) or any(
+                ca < b and a < cb and (cb - ca) * 2 >= (b - a) for ca, cb in covered[d])
+
+        for a, b in sentences(n, 0, len(n)):
+            sent = n[a:b]
+            inside = bool(span) and span[0] <= a < span[1]
+            abs_hits = list(ABS.finditer(sent))
+            n_abs += len(abs_hits)
+            if abs_hits and not inside:
+                # rc12 rule: an absolute word outside the guarantees section fails -- unless the sentence is itself a
+                # registered claim (rc13: a registered claim may live anywhere, with its test)
+                hits = [a + m.start() for m in abs_hits]
+                if not all(any(ca <= h < cb for ca, cb in covered[d]) for h in hits):
+                    problems.append("%s: absolute word %r outside the guarantees section: ...%s..."
+                                    % (d, abs_hits[0].group(0), sent[:160]))
+                continue
+            if abs_hits and inside:
+                hits = [a + m.start() for m in abs_hits]
                 if not all(any(ca <= h < cb for ca, cb in covered[d]) for h in hits):
                     problems.append("%s: guarantees sentence with an absolute word is not registered: %r"
-                                    % (d, n[a:b][:160]))
+                                    % (d, sent[:160]))
+                continue
+            # rc13: an egress claim anywhere, and inside the guarantees ANY sentence with an egress verb and subject
+            claim = egress_claim(sent) or (inside and EGRESS_V.search(sent) and EGRESS_S.search(sent))
+            if claim and not registered(a, b):
+                problems.append("%s: %s is not registered: %r"
+                                % (d, "guarantees sentence" if inside else "egress claim", sent[:160]))
     return problems, len(ids), n_tests, n_abs
 
 
@@ -191,6 +237,15 @@ def self_test() -> int:
         ("missing test", edit(os.path.join("tools", "claims_registry.json"), bad_test), True),
         ("unregistered guarantee", edit("RELEASE-NOTES-v1.1.md", lambda s: s.replace(
             "**The failure it addresses.**", "Nothing is always kept. **The failure it addresses.**", 1)), True),
+        # rc13 (review A, docs 2): the four plants the rc12 check let through
+        ("absolute at README top", edit("README.md", lambda s: s.replace(
+            "\n", "\n\nNothing you send ever leaves, and every request is safe.\n", 1)), True),
+        ("plain guarantee sentence", edit("RELEASE-NOTES-v1.1.md", lambda s: s.replace(
+            "**The failure it addresses.**", "A held request does not leave the machine. **The failure it addresses.**",
+            1)), True),
+        ("claim with no absolute word", edit("README.md", lambda s: s.replace(
+            "## Why this exists", "All private requests stay local, guaranteed.\n\n## Why this exists", 1)), True),
+        ("egress claim in SECURITY", edit("SECURITY.md", lambda s: s + "\nNo credential leaves on any route.\n"), True),
         ("unmodified copy", lambda tmp: None, False),
     ]
     ok = True

@@ -1,5 +1,5 @@
 {
- "_doc": "Doc-claim registry (rc12). Each guarantees-section sentence that carries an absolute word, with the tests that prove it. Checked by tools/check_claims.py (CI). Edit the text here when the doc sentence changes.",
+ "_doc": "Doc-claim registry. Each sentence of README.md, RELEASE-NOTES-v1.1.md or SECURITY.md that carries an absolute word or makes an egress claim, with the tests that prove it. Checked by tools/check_claims.py (CI). Edit the text here when the doc sentence changes.",
  "claims": [
   {
    "id": "G-LOCAL-1",
@@ -20,20 +20,23 @@
   {
    "id": "G-LOCAL-2",
    "doc": "README.md",
-   "text": "- **`X-Bifrost-Egress: local`** (any value other than exactly `cloud`): the request has no cloud tier in its cascade, its TWO_PASS review is not run, its AUTOPILOT legs (including `/ap` and `/autopilot` typed in chat, from rc8) refuse every cloud leg, and it runs no web search -- whatever it contains.",
+   "text": "- **`X-Bifrost-Egress: local`** (any value other than exactly `cloud`): the request has no cloud tier in its cascade, its TWO_PASS review is not run, its AUTOPILOT legs (including `/ap` and `/autopilot` typed in chat) refuse every cloud leg, it runs no web search, and no LangSmith / LangChain trace is uploaded while its graph run is held -- whatever it contains.",
    "tests": [
     "harness/router/tests/test_rc3_egress_matrix.py::test_a_held_request_never_reaches_a_cloud_tier",
     "harness/router/tests/test_rc3_egress_matrix.py::test_control_the_same_rig_reaches_cloud_when_nothing_is_held",
     "harness/router/tests/test_c171_direct_address_egress_hold.py::test_egress_local_directive_reroutes_a_direct_cloud_address",
     "harness/router/tests/test_rc8_review7_fixes.py::test_slash_ap_carries_the_hold",
     "harness/router/tests/test_rc4_review3_fixes.py::test_cloud_leg_refusal_holds_a_held_graph_and_passes_a_local_tier",
-    "harness/router/tests/test_rc4_review3_fixes.py::test_held_request_gets_no_web_search"
+    "harness/router/tests/test_rc4_review3_fixes.py::test_held_request_gets_no_web_search",
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f1_a_held_graph_blocks_tracing_and_releasing_it_restores_the_env",
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f1_held_run_sends_nothing_to_langsmith_online",
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f1_the_autopilot_hold_goes_through_hold_graph_local"
    ]
   },
   {
    "id": "G-OFFLINE-1",
    "doc": "README.md",
-   "text": "**no cloud tier and no outbound web request, on every path.** No cascade lists a cloud tier; the image's TWO_PASS never runs its cloud review (rc8); and the published source makes no web search or page fetch -- the enrichment search, `content_fetch`, `GET`/`POST /search`, `POST /fetch` (403 `OFFLINE_NO_OUTBOUND`) and the tool loop's `web_search` tool are all refused (rc8), and so are the GitHub webhook's PR fetch and comment and the Langfuse trace export (rc9), and so is the tool loop's Home Assistant breach webhook (rc10) and the LangSmith / LangChain trace upload (rc11; see \"Outbound clients\" below).",
+   "text": "**no cloud tier and no outbound web request, on every path.** No cascade lists a cloud tier; the image's TWO_PASS never runs its cloud review; and the published source makes no web search or page fetch -- the enrichment search, `content_fetch`, `GET`/`POST /search`, `POST /fetch` (403 `OFFLINE_NO_OUTBOUND`) and the tool loop's `web_search` tool are all refused, and so are the GitHub webhook's PR fetch and comment and the Langfuse trace export, and so is the tool loop's Home Assistant breach webhook and the LangSmith / LangChain trace upload (see \"Outbound clients\" below). Tests assert each of these, in both trees (`test_offline_modes_have_no_cloud_tier`, `test_image_offline_mode_has_no_cloud_tier`, `test_offline_two_pass_never_reaches_a_cloud_reviewer`, `test_offline_*_no_outbound`). A transport-level guard backs this in both trees (`transport_guard.py`): while an offline mode or air-gap is active, a TCP connection or name lookup made through Python's `socket` module or asyncio's own event loops, to a host other than loopback and the configured local model and service hosts, is refused with `OFFLINE_NO_OUTBOUND` and logged, whichever client makes it -- `httpx`, `requests`, `urllib`, `aiohttp`, asyncio streams or `socket.connect` (`test_rc12_transport_guard.py`, `test_image_offline_refuses_every_planted_client_and_online_does_not`). The configured search engine is refused by host and port even on loopback, and the router refuses to start on an event loop the guard does not patch (uvloop). What the guard does not see is listed under \"Outbound clients\" below.",
    "tests": [
     "harness/router/tests/test_rc7_review6_fixes.py::test_offline_modes_have_no_cloud_tier",
     "services/router/tests/test_rc7_image_fixes.py::test_image_offline_mode_has_no_cloud_tier",
@@ -46,13 +49,16 @@
     "harness/router/tests/test_rc10_review9_fixes.py::test_ha_notify_skipped_offline",
     "harness/router/tests/test_rc11_review10_fixes.py::test_b5_langsmith_sends_nothing_offline",
     "harness/router/tests/test_rc12_transport_guard.py::test_router_installs_the_guard_and_offline_refuses_a_planted_call",
-    "services/router/tests/test_rc12_image_transport_guard.py::test_image_offline_refuses_every_planted_client_and_online_does_not"
+    "services/router/tests/test_rc12_image_transport_guard.py::test_image_offline_refuses_every_planted_client_and_online_does_not",
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f2_search_endpoint_refused_on_loopback_offline",
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f3_asyncio_loop_is_guarded_and_a_foreign_loop_is_refused",
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f3_entry_points_pin_the_asyncio_loop_and_lifespan_checks_it"
    ]
   },
   {
    "id": "G-ARBITER-1",
    "doc": "README.md",
-   "text": "In the published source the Arbiter follower **never moves the router out of an offline mode**, whoever set it -- the configured mode, an earlier Arbiter confirm or `POST /mode` (rc9; rc8 covered only `POST /mode`).",
+   "text": "In the published source the Arbiter follower **never moves the router out of an offline mode**, whoever set it -- the configured mode, an earlier Arbiter confirm or `POST /mode`.",
    "tests": [
     "harness/router/tests/test_rc8_review7_fixes.py::test_operator_offline_mode_survives_the_arbiter_poll",
     "harness/router/tests/test_rc9_review8_fixes.py::test_follower_never_lifts_an_offline_mode_it_did_not_set_by_post",
@@ -62,13 +68,15 @@
   {
    "id": "G-CONTROL-1",
    "doc": "README.md",
-   "text": "- **Control endpoints need a token.** `POST /mode`, `POST /strategy` and the chat command `/review on|off` change routing for every later request, so they require the header `X-Bifrost-Control` matching `BIFROST_CONTROL_TOKEN`: with no token configured they answer **503** (closed), with a wrong or missing header **401** -- in both trees (the image from rc8).",
+   "text": "- **Control endpoints need a token.** `POST /mode`, `POST /strategy` and the chat command `/review on|off` change routing for every later request, so they require the header `X-Bifrost-Control` matching `BIFROST_CONTROL_TOKEN`: with no token configured they answer **503** (closed), with a wrong or missing header **401** -- in both trees .",
    "tests": [
     "services/router/tests/test_rc8_image_fixes.py::test_control_endpoints_need_the_token",
     "harness/router/tests/test_rc9_review8_fixes.py::test_arbiter_mutating_endpoints_need_the_token",
     "harness/router/tests/test_rc9_review8_fixes.py::test_review_command_with_the_token_changes_the_strategy",
     "harness/router/tests/test_airgap_off_gate.py::test_off_with_no_token_configured_fails_closed_503",
-    "harness/router/tests/test_airgap_off_gate.py::test_off_without_header_is_401_and_changes_nothing"
+    "harness/router/tests/test_airgap_off_gate.py::test_off_without_header_is_401_and_changes_nothing",
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f4_non_ascii_control_header_is_401",
+    "services/router/tests/test_rc13_image_fixes.py::test_rc13_control_header_non_ascii_is_401"
    ]
   },
   {
@@ -90,7 +98,7 @@
   {
    "id": "G-RN-OFFLINE-1",
    "doc": "RELEASE-NOTES-v1.1.md",
-   "text": "An offline mode or air-gap also means **no outbound web request on any path** (rc8): no web search enrichment, `content_fetch`, `/search`, `/fetch` or tool-loop `web_search`, no GitHub webhook PR fetch or comment and no Langfuse trace export (rc9), no Home Assistant breach webhook (rc10), no LangSmith / LangChain trace upload even when the operator's environment turns tracing on (rc11), and the image's TWO_PASS never runs its cloud review.",
+   "text": "An offline mode or air-gap also means **no outbound web request on any path**: no web search enrichment, `content_fetch`, `/search`, `/fetch` or tool-loop `web_search`, no GitHub webhook PR fetch or comment and no Langfuse trace export, no Home Assistant breach webhook, no LangSmith / LangChain trace upload even when the operator's environment turns tracing on, and the image's TWO_PASS never runs its cloud review. A transport-level guard in both trees refuses an offline TCP connection or name lookup made through Python's `socket` module or asyncio's own loops to any host other than loopback and the configured local hosts, whichever client makes it; the configured search engine is refused even on loopback.",
    "tests": [
     "harness/router/tests/test_rc7_review6_fixes.py::test_offline_modes_have_no_cloud_tier",
     "services/router/tests/test_rc7_image_fixes.py::test_image_offline_mode_has_no_cloud_tier",
@@ -103,7 +111,10 @@
     "harness/router/tests/test_rc10_review9_fixes.py::test_ha_notify_skipped_offline",
     "harness/router/tests/test_rc11_review10_fixes.py::test_b5_langsmith_sends_nothing_offline",
     "harness/router/tests/test_rc12_transport_guard.py::test_router_installs_the_guard_and_offline_refuses_a_planted_call",
-    "services/router/tests/test_rc12_image_transport_guard.py::test_image_offline_refuses_every_planted_client_and_online_does_not"
+    "services/router/tests/test_rc12_image_transport_guard.py::test_image_offline_refuses_every_planted_client_and_online_does_not",
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f2_search_endpoint_refused_on_loopback_offline",
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f3_asyncio_loop_is_guarded_and_a_foreign_loop_is_refused",
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f3_entry_points_pin_the_asyncio_loop_and_lifespan_checks_it"
    ]
   },
   {
@@ -125,7 +136,7 @@
   {
    "id": "G-RN-ARBITER-1",
    "doc": "RELEASE-NOTES-v1.1.md",
-   "text": "The Arbiter follower never moves the published source out of an offline mode, whoever set it (rc9).",
+   "text": "The Arbiter follower never moves the published source out of an offline mode, whoever set it.",
    "tests": [
     "harness/router/tests/test_rc8_review7_fixes.py::test_operator_offline_mode_survives_the_arbiter_poll",
     "harness/router/tests/test_rc9_review8_fixes.py::test_follower_never_lifts_an_offline_mode_it_did_not_set_by_post",
@@ -149,6 +160,113 @@
     "harness/router/tests/test_rc12_generated_matrix.py::test_generated_cell",
     "harness/router/tests/test_rc5_review4_fixes.py::test_leak_check_off_logs_and_sends_control",
     "harness/router/tests/test_rc3_egress_matrix.py::test_a_held_request_never_reaches_a_cloud_tier"
+   ]
+  },
+  {
+   "id": "G-DETECT-README-1",
+   "doc": "README.md",
+   "text": "A credential neither layer recognises is sent.",
+   "tests": [
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_rc13_known_misses_pinned",
+    "harness/router/tests/test_rc4_review3_fixes.py::test_known_misses_are_what_the_readme_says"
+   ]
+  },
+  {
+   "id": "G-RN-LOCAL-2",
+   "doc": "RELEASE-NOTES-v1.1.md",
+   "text": "`/ap` and `/autopilot` in chat carry the request's hold, and no LangSmith / LangChain trace is uploaded while a held graph run is in flight.",
+   "tests": [
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f1_a_held_graph_blocks_tracing_and_releasing_it_restores_the_env",
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f1_held_run_sends_nothing_to_langsmith_online",
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f1_the_autopilot_hold_goes_through_hold_graph_local",
+    "harness/router/tests/test_rc3_egress_matrix.py::test_a_held_request_never_reaches_a_cloud_tier",
+    "harness/router/tests/test_rc3_egress_matrix.py::test_control_the_same_rig_reaches_cloud_when_nothing_is_held"
+   ]
+  },
+  {
+   "id": "E-TRACE-1",
+   "doc": "README.md",
+   "text": "`offline_guard.install_tracing_guard()` answers \"tracing off\" to langsmith and langchain-core, sets those variables to `false` and makes the LangSmith client drop anything it tries to send -- while the router is offline, **and also online while any held graph run is in flight** (`X-Bifrost-Egress: local`, or private material in the request); the operator's values come back once neither holds.",
+   "tests": [
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f1_a_held_graph_blocks_tracing_and_releasing_it_restores_the_env",
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_f1_held_run_sends_nothing_to_langsmith_online",
+    "harness/router/tests/test_rc11_review10_fixes.py::test_b5_langsmith_sends_nothing_offline",
+    "harness/router/tests/test_rc11_review10_fixes.py::test_b5_langsmith_control_online_does_try_to_send"
+   ]
+  },
+  {
+   "id": "E-LEAK-1",
+   "doc": "README.md",
+   "text": "In the published source that is what is left **after** the mask, so in practice a credential the mask could not reach (a credential used as a JSON key, for example); in the image, which has no mask, it is any credential the patterns recognise -- so an exempt source or `BIFROST_PRIVACY_FILTER=off` lets private context (paths, addresses, terms) out, and a recognised credential is refused; one the patterns do not recognise (see Known misses) is sent.",
+   "tests": [
+    "harness/router/tests/test_rc12_generated_matrix.py::test_generated_cell",
+    "harness/router/tests/test_rc12_generated_matrix.py::test_coverage_every_readme_example_has_a_generated_claim",
+    "harness/router/tests/test_rc5_review4_fixes.py::test_leak_check_off_logs_and_sends_control"
+   ]
+  },
+  {
+   "id": "E-TESTED-1",
+   "doc": "README.md",
+   "text": "AUTOPILOT legs on paid and free cloud tiers, including the leg tool loop (`BIFROST_LEG_TOOL_LOOP=1`); knowledge-base enrichment that adds private text after the prompt was checked (the request is decided again on the enriched text); web search, which a held request does not run -- neither the enrichment search (`X-Web-Search: true`) nor the `web_search` tool of the server-side tool loop (`X-Tool-Loop`, and AUTOPILOT legs that use it); the leak check, at the decision and at the dispatch point, on chat, `/v1/messages`, the TWO_PASS review and AUTOPILOT legs; repeated `X-Bifrost-Egress` fields; and the final check before dispatch, which removes any cloud tier that reached a held cascade and logs it as a routing bug.",
+   "tests": [
+    "harness/router/tests/test_rc3_egress_matrix.py::test_a_held_request_never_reaches_a_cloud_tier",
+    "harness/router/tests/test_rc3_egress_matrix.py::test_control_the_same_rig_reaches_cloud_when_nothing_is_held"
+   ]
+  },
+  {
+   "id": "E-GEN-1",
+   "doc": "README.md",
+   "text": "In each cell the request must hold on the default path and fail the image's leak check, and under each documented override (`X-Bifrost-Egress: cloud` with a tier override, an exempt source, the filter off), with the leak check on and off, no ten characters of the value may reach the cloud payload.",
+   "tests": [
+    "harness/router/tests/test_rc12_generated_matrix.py::test_generated_cell",
+    "harness/router/tests/test_rc12_generated_matrix.py::test_coverage_every_readme_example_has_a_generated_claim"
+   ]
+  },
+  {
+   "id": "E-UPGRADE-1",
+   "doc": "README.md",
+   "text": "**A request the filter holds, or sent with `X-Bifrost-Egress: local`, is not sent to a cloud tier** on the tested paths (see \"What is guaranteed, and what is detection\").",
+   "tests": [
+    "harness/router/tests/test_rc3_egress_matrix.py::test_a_held_request_never_reaches_a_cloud_tier",
+    "harness/router/tests/test_rc3_egress_matrix.py::test_control_the_same_rig_reaches_cloud_when_nothing_is_held"
+   ]
+  },
+  {
+   "id": "E-DETECT-1",
+   "doc": "README.md",
+   "text": "This is detection, not a guarantee: use `X-Bifrost-Egress: local` or an offline mode for data that must not leave.",
+   "tests": [
+    "harness/router/tests/test_rc13_review_a_fixes.py::test_rc13_known_misses_pinned",
+    "harness/router/tests/test_rc4_review3_fixes.py::test_known_misses_are_what_the_readme_says",
+    "harness/router/tests/test_rc3_egress_matrix.py::test_a_held_request_never_reaches_a_cloud_tier",
+    "harness/router/tests/test_rc3_egress_matrix.py::test_control_the_same_rig_reaches_cloud_when_nothing_is_held"
+   ]
+  },
+  {
+   "id": "E-RN-MASK-1",
+   "doc": "RELEASE-NOTES-v1.1.md",
+   "text": "**Masking, published source.** Each request the published source does send to a cloud tier has its credentials masked first, with the same shape definitions the hold uses (`egress_shapes.py`), in each string the hold reads (content of any shape, nested tool results, tool-call arguments as a string or an object, message `name`, tool definitions) — so a request let out by `X-Bifrost-Egress: cloud` on a direct address, an exempt source, or with the filter off does not carry a pasted `.env` the patterns recognise in the clear, and the leak check refuses any recognised credential the mask missed.",
+   "tests": [
+    "harness/router/tests/test_rc7_review6_fixes.py::test_yaml_is_masked_at_the_dispatch_gate",
+    "harness/router/tests/test_rc12_generated_matrix.py::test_generated_cell",
+    "harness/router/tests/test_rc12_generated_matrix.py::test_coverage_every_readme_example_has_a_generated_claim"
+   ]
+  },
+  {
+   "id": "E-RN-MATRIX-1",
+   "doc": "RELEASE-NOTES-v1.1.md",
+   "text": "The matrix test drives each strategy × each way of addressing a tier (including the A2A endpoint) × with and without tools × held private prompt and `local` directive, asserting that no cloud tier is dispatched, with a control leg proving the same rig does reach cloud when nothing is held.",
+   "tests": [
+    "harness/router/tests/test_rc3_egress_matrix.py::test_a_held_request_never_reaches_a_cloud_tier",
+    "harness/router/tests/test_rc3_egress_matrix.py::test_control_the_same_rig_reaches_cloud_when_nothing_is_held"
+   ]
+  },
+  {
+   "id": "E-RN-SUITE-1",
+   "doc": "RELEASE-NOTES-v1.1.md",
+   "text": "The test suite refuses any connection to a local or LAN service, so it does not reach a real model server on the machine that runs it.",
+   "tests": [
+    "services/router/tests/test_v11_image_ports.py::test_netguard_refuses_a_local_ollama_connection"
    ]
   }
  ]

@@ -8,38 +8,28 @@ when a tier is unavailable.
 **Status: v1.1.0 is the first tagged release.** There was no tagged 1.0: "v1.0" in these
 documents means the untagged `main` before v1.1, and "v0.1" names the assembly scope in
 RELEASE-SCOPE.md that the source landed under. Three build contexts exist --
-`services/router/` (18 tracked files, 17 of them in the image: its test directory is
+`services/router/` (32 tracked files, 21 of them outside its test directory, which is
 dockerignored), `services/portal/` (28) and `services/shell-mcp/` (2) -- alongside the test
 harness under `harness/`. See [RELEASE-SCOPE.md](RELEASE-SCOPE.md) for what that scope does
 and does not contain, and why the repository was assembled in this order, and
 [RELEASE-NOTES-v1.1.md](RELEASE-NOTES-v1.1.md) for what v1.1.0 adds and changes.
 
-**All three images build.** This sentence replaces "neither image has yet been observed to
-build", which was true when it was written and is the kind of claim this file retires by
-citing a run rather than by deleting. Measured on the CI runner at `30ba18d`, every job
-green:
+**All three images build.** CI's `images` job builds them with `docker compose build` on each
+push and pull request.
 
-| image | build context | image |
-|---|---|---|
-| `rameau/router` | 145.29 kB | 181 MB |
-| `rameau/portal` | 862.58 kB | 70.1 MB |
-| `rameau/shell-mcp` | 15.41 kB | 324 MB |
+**Can you run it?** The router image starts and answers `/health` with none of the four
+runtime JSON files present: the image (`services/router`) does not read them. To generate it
+needs an ollama it can reach (`RAMEAU_OLLAMA_URL`). `deploy/compose.yaml` bind-mounts the four
+files, so they must exist as files before `docker compose up` (copy the `.example.json`
+placeholders; a missing bind source becomes an empty directory). `shell-mcp` refuses to start
+without a bearer token, by design. The published source (`harness/router/`) does read
+`fleet_config.json`; its schema is not documented here -- see
+[deploy/README.md](deploy/README.md#one-thing-is-still-not-ready).
 
-Those are the runner's own `transferring context` figures, not a local measurement. The
-distinction is not pedantry: this tree is assembled on Windows, where a CRLF checkout of an
-LF blob is larger than the blob, and the router context measures 145.80 kB locally against
-145.29 kB on Linux. The portal's figure is identical on both because its bulk is woff2.
-
-**Can you run it today? Closer, and the remaining gap is configuration rather than code.**
-The stack builds and parses; what it cannot do is start without the four runtime JSON files,
-whose schemas this repository does not contain -- see
-[deploy/README.md](deploy/README.md#one-thing-is-still-not-ready). `shell-mcp` additionally
-refuses to start without a bearer token, by design rather than by omission.
-
-What IS measured today: **2,156 tests pass** against the harness (116 test files, 0 failures,
-0 errors), the credential scanner reads clean over all 358 tracked files with a planted
-address and a planted user-home path both caught first, all three images build, and the
-Compose stack parses with three services.
+What CI checks on each push: the whole test suite (`pytest`, the count is in each run's log),
+the credential scanners (gitleaks, the private-literal scan and the maintainer's deny-list) over
+the tree and the history, the three image builds, and the Compose stack parsing with three
+services.
 [How to deploy the stack](#how-to-deploy-the-stack) documents the real path end to end and
 marks which steps are verified.
 
@@ -98,7 +88,7 @@ GPUs or inference runtimes.
 
 File-level, because "working" is a claim and a file is checkable.
 
-**`shared/resolver.py` -- the one real module (654 lines, stdlib only).** Every endpoint in
+**`shared/resolver.py` -- the one real module (654 lines, stdlib only).** Each endpoint in
 its registry is resolved here, from the environment, with no fallback to a literal address.
 Three properties, all of them behaviors rather than intentions:
 
@@ -119,10 +109,10 @@ assembly obligation rather than leaving the stronger claim standing.
   -- not a leak, and not a working value either. Returned to a caller, such a value fails
   several layers down as a DNS error, far from the thing the operator actually got wrong.
   The resolver refuses it with the host quoted and the word "redacted" in the message. The
-  rule is shape-based (four fields, at least one real octet, every non-octet field at most
+  rule is shape-based (four fields, at least one real octet, each non-octet field at most
   two characters) and its blind spots are written down in the docstring rather than left to
   be discovered -- `1.2.3.foo` and `x.x.x.x` pass, and the module says why.
-- **An empty value counts as unset.** Compose's `env_file` injects every key in the file, so
+- **An empty value counts as unset.** Compose's `env_file` injects each key in the file, so
   a blank-valued example arrives as set-but-empty for all nine endpoints. Treating that as
   an error would hard-fail a core-only deployment on exactly the endpoints whose
   `required_for` tags exist so they can be left out.
@@ -145,7 +135,7 @@ Python 3.11.9 and pytest 9.0.2:
 python -m pytest shared/test_resolver.py --tb=line -q
 ```
 
-They cover the resolution rules above, every shape of redaction the archive used, the
+They cover the resolution rules above, each shape of redaction the archive used, the
 permissive side (a legitimate all-numeric DNS label such as `10.infra.example.com` must not
 be called a mask), the error-message contents, and the registry's own invariants -- that no
 example is a private address, that no canonical variable name carries a machine or
@@ -159,11 +149,11 @@ There are deliberately two, and one file could not serve both cases: `.env.examp
 loopback values, for running the router directly on a host, while
 `deploy/profiles/compose.env.example` addresses services by **name**, for running inside a
 container network -- where loopback is the container itself, so a host-oriented file points
-every endpoint at nothing. CI regenerates both and diffs them against what is checked in, so
+each endpoint at nothing. CI regenerates both and diffs them against what is checked in, so
 "generated from the registry" is a gate rather than a header comment.
 
 **`.github/workflows/ci.yml` -- the CI gate.** Six jobs. The secret scan runs gitleaks over
-every object in the full history -- not the working tree, which needs `--no-git` and is the
+each object in the full history -- not the working tree, which needs `--no-git` and is the
 hook's separate advisory pass; on a clean CI checkout history is a superset, so nothing goes
 unscanned, and this sentence said "working tree *and* full history" until 2026-11-03, which
 was a claim about a check that had not run. Before trusting a clean report it plants a
@@ -183,15 +173,15 @@ be wrong at step 5 is the wiring rather than either Dockerfile -- each service's
 exercise none of it. All three contexts now exist, so that job gates rather than skipping --
 it did start gating the moment the directories appeared, with no edit, which is what it was
 written to do. It asserts `compose.yaml` and the Dockerfiles are present *first*, so that
-"skipped" can never be what a broken checkout looks like. Every build step is written to pass on an
-empty tree and to start doing real work the moment source appears, so the gate never has to be
+"skipped" cannot be what a broken checkout looks like. Each build step is written to pass on an
+empty tree and to start doing real work the moment source appears, so the gate does not have to be
 switched on later.
 
 **The step-4 preflight** is the fourth job, and it exists because `RELEASE-SCOPE.md` had
 accumulated a page of obligations on the moment the source lands -- each measured, each
 correct, and each enforced by nothing but a reader remembering them. It asserts them in one
 place: that both ignore files sit where Docker actually reads one, that no GPL `.jar` or model
-weight is tracked, that `NOTICE` appears the moment any font does, and that every tracked file
+weight is tracked, that `NOTICE` appears the moment any font does, and that each tracked file
 carrying a shebang is `100755` *in the index* -- git's record is what travels, and this tree is
 assembled on Windows, which has no executable bit. Seven further obligations need the
 assembled source and are reported **deferred by name** rather than counted as satisfied, among
@@ -212,10 +202,10 @@ declaration fails that job with its file and line, which is what keeps the regis
 a list in disguise, and each `Dockerfile.dockerignore` in the tree is discovered as a matcher
 whose name comes from its path, so a third service's pattern set cannot arrive without an arm.
 The floors it carries are floors and not pins: they catch a matcher deleted *together with*
-its arm, which set equality cannot see, and they never go red on growth.
+its arm, which set equality cannot see, and they do not go red on growth.
 
-**`tools/ci/arms.sh` -- the failing arm for every gate, committed and run.** One command,
-70 arms, under a minute, and the `arms` job runs it on every push: the census proves every
+**`tools/ci/arms.sh` -- the failing arm for each gate, committed and run.** One command,
+70 arms, under a minute, and the `arms` job runs it on each push: the census proves each
 matcher *has* an arm, and only running them proves the arm still fires. Each clones this
 repository, mutates the clone, runs one CI step against it and requires the check to catch the
 mutation. A mutation that itself fails is reported as such rather than scored as a pass --
@@ -224,20 +214,20 @@ step-4 obligations that need an assembled source tree are armed against a plante
 preflight reports them as *deferred with their arms already written* rather than merely
 deferred.
 
-**Every pattern-based matcher in CI has a planted positive and a planted near-miss**, and each
+**Each pattern-based matcher in CI has a planted positive and a planted near-miss**, and each
 reports by name. Three times a check here has printed a clean verdict because its matcher could
 not match its subject -- most recently the preflight's own flat-module `find`, where `*`
 crossing a `/` in a `-path` glob made the most valuable assertion in the job inert on the day
 it merged. An empty result is not an absence, and a matcher that flags *everything* prints
 `control ok` exactly as loudly as one that flags nothing, so each of the **thirty-four** is
 exercised both ways: the regexes, the `find` and `git ls-files` patterns, the `jq` selectors,
-`grep`'s three-way exit, and the violation counter against sets of known size. The plants run on every
+`grep`'s three-way exit, and the violation counter against sets of known size. The plants run on each
 push whether or not a source tree exists, against trees built and discarded in the step.
 Among them the `images` job builds a **planted build context** against each
 `Dockerfile.dockerignore` and compares the transferred file list exactly -- which is how the
 credential block in both files was found to be matched against a single path segment, so that
-`backends/.env` and `public/leak.key` reached the context while a block headed "never, under
-any circumstances" said nothing about either. Both now carry `**/`. See `RELEASE-SCOPE.md`.
+`backends/.env` and `public/leak.key` reached the context while the block written to exclude credentials
+said nothing about either. Both now carry `**/`. See `RELEASE-SCOPE.md`.
 
 **`tools/git-hooks/pre-push` -- the fail-closed local secret gate.** GitHub secret scanning
 and push protection are enabled on this repository (since 2026-12-01, when it went public).
@@ -246,7 +236,7 @@ by which point rotation rather than deletion is the remedy -- so the hook keeps 
 block-before-it-leaves gate locally, with gitleaks' wider rule set. It runs the same generated-canary control, scans
 local history as the gate, and scans the working tree as an **advisory** pass -- advisory
 because `--no-git` also reads untracked and gitignored files, so a local `.env` would
-otherwise refuse every push, and a gate people turn off protects nothing. Install it with
+otherwise refuse each push, and a gate people turn off protects nothing. Install it with
 `git config core.hooksPath tools/git-hooks`. With gitleaks absent it refuses the push rather
 than waving it through.
 
@@ -260,42 +250,9 @@ the source lands -- see the deployment section below for what that means today.
 
 ## What needs development
 
-**Where the assembly order stands.** RELEASE-SCOPE.md marks each of its six steps itself
-(steps 1-4 done, step 5 substantially done) -- read it there, not here. The list below was
-written when only step 1 was done and is kept as the record of what the remaining steps were:
-
-2. **The allowlist.** An explicit, mechanically generated list of which paths from the
-   private archive enter this tree. The census of 2026-10-27 selected **282 of 7,009 source
-   paths, 3,757,558 bytes**: 200 straight byte copies, 68 needing the resolver sweep, 7
-   derived as `.example` files, 7 needing documentation scrubbing. Twenty paths remain
-   undecided and are triaged separately.
-3. **The credential scrub.** Removal verified by more than one independent scanner, over
-   both the working tree and the full history of the source archive. **This step gates
-   everything after it: step 4 does not begin until step 3 reads clean.** The reason is in
-   RELEASE-SCOPE.md and is not negotiable -- a credential committed to a private repository
-   has still left the machine it was on, and no later rewrite un-sends it.
-4. **The source lands,** assembled from the allowlist into a history that begins here.
-5. **Containerization.** The Compose stack and the offline profile. The files in `deploy/`
-   are written against the source that has not arrived; this step is what makes them build.
-6. **Hardening and release.** Documentation, an independent final scan, then the tag.
-
-### Four open scope questions
-
-RELEASE-SCOPE.md records these as unresolved, and they are listed here rather than left in
-one document because they decide what the stack contains. John's ruling of 2026-10-27
-covered two of six families -- the portal and autopilot both stay in -- and did not extend
-to the other four:
-
-| open item | the problem |
-|---|---|
-| `igor_tool_loop.py` | selected by the census; named by neither the in-scope nor the cut table |
-| `bifrost_delegate.py` | same gap, and the module the acceptance test exists for (see below) |
-| the decomposer (4 paths) | same gap |
-| `docker/shell-mcp/` (6 paths) | **a live contradiction**: the cut list names "the agent sandbox" by name, and six shell-mcp paths are selected anyway |
-
-A gap and a contradiction are different defects. A contradiction announces itself -- two
-parts of one document disagree and a reader can cite either. A gap does not, which makes it
-the worse of the two.
+**The assembly order is complete.** RELEASE-SCOPE.md records its six steps and the scope rulings
+(the portal and autopilot ruled in on 2026-10-27; the shell-MCP server and delegated tool execution --
+the decomposer, `bifrost_delegate` and `igor_tool_loop` -- ruled in on 2026-11-03). Read them there.
 
 ### A required `NOTICE` file
 
@@ -307,54 +264,20 @@ in `245d1a9`, naming each face by family, and declaring that the faces are subse
 
 ### Also outstanding
 
-- **No dependency manifest.** `deploy/images/router/Dockerfile` needs
-  `services/router/requirements.txt`, and the private repository's version is excluded from
-  publication. The reasoning stands: inventing a pin set gives a reviewer no way to tell
-  which pins were measured, and installing unpinned makes two builds of one commit different
-  images, so a missing file that stops the build is the honest state of that gap.
-
-  **The figure this paragraph used to quote -- "131 dependency decisions" -- is withdrawn.**
-  It was not the router's. Reported to this session on 2026-11-02, measured on the private
-  tree: 131 is the sum of two `bifrost-kb` requirements files, for a service that is not in
-  this release at all, and the router's own manifest is five lines, each a public PyPI range
-  specifier. This repository cannot check either number -- neither tree is in it -- so the
-  figure is removed rather than replaced with another one that reads as measured here. What
-  it means in practice is that the blocker is small: five packages already specified in a
-  file reported to contain no credential, no index directive, no VCS reference and no local
-  path.
-
-  **Both open questions here are now closed, and the file is still deliberately absent.**
-  John ruled on 2026-11-02 that `services/router/` is the release's router source, and the
-  import closure was run on that tree and verified in both directions -- no import lacks a
-  requirement, no requirement lacks an importer, and the closure recovers the manifest
-  measured by hand, which is the control that it is not measuring something else. So the
-  content is settled and no longer needs deriving.
-
-  What is left is not derivation but **placement**, which belongs to step 4: committing the
-  file alone would create a half-assembled `services/router/` with no `backends/`, no
-  `shared/` and no `*.py`, which measurably turns CI red rather than green -- the `images`
-  job stops skipping and `docker compose build` then fails on the rest. And one decision
-  remains John's: the five lines are `>=` floors, and turning them into exact pins needs a
-  reading from an environment that demonstrably serves traffic, which exists only on the
-  private side. RELEASE-SCOPE.md carries the closure as evidence so step 4 is a
-  transcription rather than a re-derivation.
+- **The router's dependency manifest is floors, not pins.** `deploy/images/router/Dockerfile` installs
+  `services/router/requirements.txt`, which is tracked: five `>=` ranges and one exact pin (`numpy`,
+  for the routing cache). Two builds of one commit at different times can therefore resolve different
+  versions; pinning them needs a reading from an environment that serves traffic.
 - **The four runtime JSON files** (`fleet_config.json`, `capability_registry.json`,
-  `capability_profiles.json`, `bifrost_shell_policy.json`) are dispositioned as `.example`
-  derivations, and **their schemas have not been derived.** `deploy/config/*.example.json`
-  exist, but each one is a placeholder that records what this repository establishes about the
-  file and what it does not, in `_`-prefixed prose keys; no field of any of the four schemas is
-  reproduced, because this repository contains no sample, loader, test or schema for any of
-  them. Of the four, only `fleet_config.json` has an established *purpose* — it carries the
-  tier mapping and re-reads on mtime change. The other three are named, mounted, and otherwise
-  undescribed, and `bifrost_shell_policy.json` additionally sits on one of the four open scope
-  questions below. Copying the examples into `deploy/config/` will not start the router; what
-  it does is give `compose.yaml`'s bind mounts real files, which matters because Docker creates
-  an empty *directory* at a missing bind source.
+  `capability_profiles.json`, `bifrost_shell_policy.json`) ship as `deploy/config/*.example.json`
+  placeholders, and **their schemas are not documented.** The image does not read them; Compose
+  mounts them, so they must exist as files. The published source (`harness/router/`) reads
+  `fleet_config.json` for its tier mapping and re-reads it on mtime change.
 - **`docker/.env.example` must be read line by line before it is copied.** It was classified
-  into the release set on its filename alone, and a `.example` suffix is a convention rather
-  than a guarantee.
-- **Every file in the planned `docs/` slot is new writing.** The archive's entire `docs/`
-  tree is excluded as internal, so no documentation carries over.
+  into the release set on its filename alone, and a `.example` suffix is a convention, not a
+  promise.
+- **The planned `docs/` slot is empty.** The archive's `docs/` tree is excluded as internal, so
+  documentation there is new writing.
 
 ## How to deploy the stack
 
@@ -377,7 +300,7 @@ Three services on one bridge network named `rameau`.
 Override the published addresses with `RAMEAU_ROUTER_PUBLISH`, `RAMEAU_PORTAL_PUBLISH` and
 `RAMEAU_SHELL_MCP_PUBLISH`.
 Both defaults bind **127.0.0.1 explicitly**: a bare `18080:8080` would bind `0.0.0.0` and
-publish a router that proxies to a local model to every machine on the host's network. If
+publish a router that proxies to a local model to each machine on the host's network. If
 you want a port exposed, override the variable, so that the exposure is something somebody
 wrote down.
 
@@ -434,7 +357,7 @@ does not resolve inside a container on a Linux host, and the symptom is misleadi
 services -- but not in the same way, and the portal's is worse than this README said until
 2026-11-02.
 
-- **The router starts and every generation request fails.** The address is resolved per
+- **The router starts and each generation request fails.** The address is resolved per
   request, so the process comes up and the failure arrives later, looking like a model fault.
 - **The portal does not start at all.** nginx resolves a *literal* upstream name at
   config-load time, so an unresolvable one is fatal: `[emerg] host not found in upstream`,
@@ -470,37 +393,41 @@ Read this first; the rest of the section depends on it.
    source). What each one guarantees, on the paths listed under "Where the hold is tested":
    - **`X-Bifrost-Egress: local`** (any value other than exactly `cloud`): the request has no cloud tier in
      its cascade, its TWO_PASS review is not run, its AUTOPILOT legs (including `/ap` and `/autopilot` typed
-     in chat, from rc8) refuse every cloud leg, and it runs no web search -- whatever it contains.
+     in chat) refuse every cloud leg, it runs no web search, and no LangSmith / LangChain trace is uploaded
+     while its graph run is held -- whatever it contains.
    - **An offline mode, or air-gap** (`BIFROST_AIR_GAPPED=true`, published source): **no cloud tier and no
      outbound web request, on every path.** No cascade lists a cloud tier; the image's TWO_PASS never runs
-     its cloud review (rc8); and the published source makes no web search or page fetch -- the enrichment
+     its cloud review; and the published source makes no web search or page fetch -- the enrichment
      search, `content_fetch`, `GET`/`POST /search`, `POST /fetch` (403 `OFFLINE_NO_OUTBOUND`) and the tool
-     loop's `web_search` tool are all refused (rc8), and so are the GitHub webhook's PR fetch and comment and
-     the Langfuse trace export (rc9), and so is the tool loop's Home Assistant breach webhook (rc10) and the LangSmith / LangChain trace upload (rc11; see
+     loop's `web_search` tool are all refused, and so are the GitHub webhook's PR fetch and comment and
+     the Langfuse trace export, and so is the tool loop's Home Assistant breach webhook and the LangSmith / LangChain trace upload (see
      "Outbound clients" below). Tests assert each of these, in both trees
      (`test_offline_modes_have_no_cloud_tier`, `test_image_offline_mode_has_no_cloud_tier`,
      `test_offline_two_pass_never_reaches_a_cloud_reviewer`, `test_offline_*_no_outbound`).
-     From rc12 a transport-level guard backs this in both trees (`transport_guard.py`): while an offline mode or
-     air-gap is active, a connection to a host other than loopback and the configured local model and service
-     hosts is refused with `OFFLINE_NO_OUTBOUND` and logged, whichever client makes it -- `httpx`, `requests`,
-     `urllib`, `aiohttp`, asyncio or a raw socket (`test_rc12_transport_guard.py`,
-     `test_image_offline_refuses_every_planted_client_and_online_does_not`).
+     A transport-level guard backs this in both trees (`transport_guard.py`): while an offline mode or
+     air-gap is active, a TCP connection or name lookup made through Python's `socket` module or asyncio's own
+     event loops, to a host other than loopback and the configured local model and service hosts, is refused
+     with `OFFLINE_NO_OUTBOUND` and logged, whichever client makes it -- `httpx`, `requests`, `urllib`,
+     `aiohttp`, asyncio streams or `socket.connect` (`test_rc12_transport_guard.py`,
+     `test_image_offline_refuses_every_planted_client_and_online_does_not`). The configured search engine is
+     refused by host and port even on loopback, and the router refuses to start on an event loop the guard
+     does not patch (uvloop). What the guard does not see is listed under "Outbound clients" below.
    - **The durable switch is the environment, not the API.** `POST /mode` (which needs the
      `X-Bifrost-Control` token, below) changes the mode **in memory only**: a restart returns to the
      configured mode. **Set `BIFROST_AIR_GAPPED=true` in the environment** (published source) for an
      air-gap that survives a restart -- this is the recommended way to run offline. In the published
      source the Arbiter follower **never moves the router out of an offline mode**, whoever set it -- the
-     configured mode, an earlier Arbiter confirm or `POST /mode` (rc9; rc8 covered only `POST /mode`). Only
+     configured mode, an earlier Arbiter confirm or `POST /mode`. Only
      an authenticated router `POST /mode` lifts it.
    - **Control endpoints need a token.** `POST /mode`, `POST /strategy` and the chat command
      `/review on|off` change routing for every later request, so they require the header
      `X-Bifrost-Control` matching `BIFROST_CONTROL_TOKEN`: with no token configured they answer **503**
-     (closed), with a wrong or missing header **401** -- in both trees (the image from rc8). With the
-     token, `/review on|off` works in both trees (rc9: the published source refused it even with the
-     token). The image's `/bifrost light|dual|heavy` (a profile label `/status` shows) needs the same token (rc10); in
+     (closed), with a wrong or missing header **401** -- in both trees . With the
+     token, `/review on|off` works in both trees (the published source refused it even with the
+     token). The image's `/bifrost light|dual|heavy` (a profile label `/status` shows) needs the same token; in
      the published source it changes nothing. The Arbiter's mutating endpoints -- `POST /mode`, `POST`/`PATCH /board/tasks`, and the
      `/n8n/...` writes -- need the same header and the same `BIFROST_CONTROL_TOKEN` in the Arbiter's
-     environment (rc9; its `POST /mode` was open, and the router followed it).
+     environment (its `POST /mode` was open, and the router followed it).
    - **`POST /airgap` with `{"air_gapped": true}` is open on purpose**: it can only turn cloud OFF, the safe
      direction, and it latches until a restart. That also means any caller that can reach the router can stop
      its cloud tiers until a restart -- keep the router off untrusted networks. Clearing it needs the token,
@@ -515,29 +442,30 @@ Read this first; the rest of the section depends on it.
 If you find a credential format the filter misses, see SECURITY.md ("Reporting a missed credential
 format").
 
-#### Outbound clients, and what an offline mode does with each (rc9, re-audited rc10 and rc11)
+#### Outbound clients, and what an offline mode does with each
 
 An audit of the outbound clients in both trees (`httpx`, `requests`, `urllib`, `aiohttp`, sockets, Langfuse,
-webhooks) and, from rc11, of the installed SDKs that can send telemetry on its own (tracing, error reporting,
+webhooks), and of the installed SDKs that can send telemetry on its own (tracing, error reporting,
 analytics). There is no SMTP or Telegram client; the one notifier is the tool loop's Home Assistant breach webhook
-(rc10, below). The image (`services/router`) installs no tracing, telemetry or error-reporting SDK at all:
+(below). The image (`services/router`) installs no tracing, telemetry or error-reporting SDK at all:
 
 | client | where it goes | offline mode / air-gap |
 |---|---|---|
 | cloud tiers (`backends/anthropic.py`, `backends/openai_compat.py`) | a hosted provider | no cascade lists one (both trees) |
-| web search (enrichment, `/search`, tool-loop `web_search`), `content_fetch`, `/fetch` | the configured SearXNG, third-party pages | refused (rc8, `offline_guard`) |
-| `POST /webhook/github` -> `pr_review` diff fetch and comment | `api.github.com` | refused, 403 `OFFLINE_NO_OUTBOUND`, and the two helpers refuse too (rc9) |
-| Langfuse trace export (`langfuse_client.py`) | `LANGFUSE_HOST`, only when the three `LANGFUSE_*` variables are set | not sent (rc9) |
-| tool-loop breach alert (`igor_tool_loop._ha_notify_breach`) | `HA_WEBHOOK_URL`, only when it is set | not sent: the breach is logged locally only (rc10) |
-| LangSmith / LangChain tracing (`langsmith`, pulled in by `langgraph`; each `router_graph`, `subtask_graph` and `autopilot_graph` run) | `api.smith.langchain.com` (or `LANGSMITH_ENDPOINT`), only when `LANGSMITH_TRACING` / `LANGCHAIN_TRACING_V2` and an API key are in the environment -- the router does not set them, but a LangChain developer's shell often does. Each run's state, prompts included, would be uploaded | not sent (rc11): `offline_guard.install_tracing_guard()` answers "tracing off" to langsmith and langchain-core, sets those variables to `false` for as long as the router is offline (and restores them after), and makes the LangSmith client drop anything it tries to send |
+| web search (enrichment, `/search`, tool-loop `web_search`), `content_fetch`, `/fetch` | the configured SearXNG, third-party pages | refused (`offline_guard`) |
+| `POST /webhook/github` -> `pr_review` diff fetch and comment | `api.github.com` | refused, 403 `OFFLINE_NO_OUTBOUND`, and the two helpers refuse too |
+| Langfuse trace export (`langfuse_client.py`) | `LANGFUSE_HOST`, only when the three `LANGFUSE_*` variables are set | not sent |
+| tool-loop breach alert (`igor_tool_loop._ha_notify_breach`) | `HA_WEBHOOK_URL`, only when it is set | not sent: the breach is logged locally only |
+| LangSmith / LangChain tracing (`langsmith`, pulled in by `langgraph`; each `router_graph`, `subtask_graph` and `autopilot_graph` run) | `api.smith.langchain.com` (or `LANGSMITH_ENDPOINT`), only when `LANGSMITH_TRACING` / `LANGCHAIN_TRACING_V2` and an API key are in the environment -- the router does not set them, but a LangChain developer's shell often does. Each run's state, prompts included, is uploaded when tracing is on | not sent: `offline_guard.install_tracing_guard()` answers "tracing off" to langsmith and langchain-core, sets those variables to `false` and makes the LangSmith client drop anything it tries to send -- while the router is offline, **and also online while any held graph run is in flight** (`X-Bifrost-Egress: local`, or private material in the request); the operator's values come back once neither holds. Online with nothing held, a run is traced as the environment says: unset the variables if you do not want that |
 | `prometheus-client` (`/metrics`) | nowhere: an exporter that is scraped; it pushes nothing | nothing to stop |
 | the KB service (`harness/kb`, its own container -- not the router) | ChromaDB's anonymous telemetry (PostHog) is off in code (`anonymized_telemetry=False`, and `capture` is a no-op); OpenTelemetry is installed as a ChromaDB dependency and exports nothing unless an OTel endpoint is configured; the reranker (`sentence-transformers`) downloads its model from the Hugging Face Hub the first time it loads | the router's offline mode does not reach this container. For an offline deployment, pre-load the reranker model and set `HF_HUB_OFFLINE=1` and `HF_HUB_DISABLE_TELEMETRY=1` in its environment |
 | `langfuse_trace_reader.py` | `LANGFUSE_HOST` | an operator tool run by hand; it reads traces and sends no request text |
-| ollama backends, the Arbiter, the KB, embeddings, the NPU classifier, n8n, warm-up, `bifrost_delegate`, `bifrost_shell`; also (rc10 audit) the Anthropic shim's call back into the router (`anthropic_adapter.py`), the Anthropic-native passthrough to an ollama host (`anthropic_passthrough.py`), the decomposer's model eviction (`autopilot_graph.py`), the subtask embeddings, AIO sandbox and KB calls (`subtask_graph.py`), RAG embeddings (`rag_inject_chromadb.py`, `embed_similarity.py`), the KB ingest pipeline (`harness/kb/pipeline.py`) and the image's routing-cache embeddings (`routing_cache_wiring.py`) | hosts you configure for your own fleet | not an egress path: these are your machines. Point them at a public host and it is one -- the offline mode does not police addresses |
+| ollama backends, the Arbiter, the KB, embeddings, the NPU classifier, n8n, warm-up, `bifrost_delegate`, `bifrost_shell`; also the Anthropic shim's call back into the router (`anthropic_adapter.py`), the Anthropic-native passthrough to an ollama host (`anthropic_passthrough.py`), the decomposer's model eviction (`autopilot_graph.py`), the subtask embeddings, AIO sandbox and KB calls (`subtask_graph.py`), RAG embeddings (`rag_inject_chromadb.py`, `embed_similarity.py`), the KB ingest pipeline (`harness/kb/pipeline.py`) and the image's routing-cache embeddings (`routing_cache_wiring.py`) | hosts you configure for your own fleet | not an egress path: these are your machines. Point them at a public host and it is one -- the offline mode does not police addresses |
 | `harness/router/.github/scripts/ai_review.py` | GitHub / a model API | a CI script; it is not part of the router |
-| a client not listed here (a new dependency, a raw socket) | any host | refused by the transport guard (rc12, both trees): offline, only loopback, the configured ollama / tier hosts and the router's own local services (KB, embed, Arbiter, broadcaster, MCP gateway) are reachable; `BIFROST_OFFLINE_ALLOW_HOSTS` adds hosts. The web search host is not on the list |
+| a client not listed here (a new dependency, a plain socket) | any host | refused by the transport guard (both trees): offline, only loopback, the configured ollama / tier hosts and the router's own local services (KB, embed, Arbiter, broadcaster, MCP gateway) are reachable; `BIFROST_OFFLINE_ALLOW_HOSTS` adds hosts. The configured search engine is refused by host and port, also when it listens on loopback |
+| what the transport guard does not see | any host | unconnected UDP (`sendto`), a socket method captured before the guard installs or `_socket` used directly, `gethostbyname*` / `gethostbyaddr` / `getnameinfo`, and child processes. A review of both trees (2026-12-02) found one router path among these, and it is opt-in: `BIFROST_LOCAL_PYTEST=1` runs model-written code under `pytest` in a subprocess the guard does not cover. Leave it unset offline |
 
-The GitHub webhook also **requires `GITHUB_WEBHOOK_SECRET`** (rc9): unset, it answers 503 and calls nothing (it used
+The GitHub webhook also **requires `GITHUB_WEBHOOK_SECRET`**: unset, it answers 503 and calls nothing (it used
 to skip the signature check, so any caller could make the router call GitHub).
 
 The router can send a request to a cloud tier, either because the cascade for its band lists
@@ -597,7 +525,7 @@ cloud tier that reached a held cascade and logs it as a routing bug.
 
 **Not covered by a test, so best effort:** streaming responses (`"stream": true` -- they take the
 same routing code, but no test drives them through the matrix), `/v1/completions` (served by a
-fixed local tier), slash commands other than `/ap` and `/autopilot` (tested from rc8), and any endpoint or strategy not named above. If you rely on
+fixed local tier), slash commands other than `/ap` and `/autopilot` (tested), and any endpoint or strategy not named above. If you rely on
 the hold for one of these, test it in your deployment.
 
 **Internal re-dispatch.** Two components send a caller's request on to the router again: the A2A
@@ -619,25 +547,25 @@ rows are also held to a **false-positive budget**: a corpus of 114 ordinary deve
 git output) must produce no hold and no mask change (`FALSE_POSITIVE_CORPUS` in
 `test_rc6_review5_fixes.py`), and so must a second corpus of 85 snippets written by an independent
 reviewer (`REVIEWER_FALSE_POSITIVES` in `tests/rc7_corpora.py`); that reviewer's 26 realistic
-credential leaks must all hold and be fully masked (`REVIEWER_TRUE_POSITIVES`). From rc8 a third
+credential leaks must all hold and be fully masked (`REVIEWER_TRUE_POSITIVES`). A third
 reviewer's corpora are fixtures too (`tests/rc8_corpora.py`): 71 ordinary snippets and 15 type annotations
 must not hold, and 39 of its 40 credential leaks must hold and not be sent in the clear in each of four
 contexts -- plain content, tool-call arguments as a JSON string and as an object, and a `tool_result` (the
-fortieth, a `Cookie:` header, is a pinned known miss). rc9 adds the eighth reviewer's corpora
-(`tests/rc9_corpora.py`: 79 ordinary snippets; 67 leaks in six contexts), and rc10 the ninth's
+fortieth, a `Cookie:` header, is a pinned known miss). So are a fourth reviewer's
+(`tests/rc9_corpora.py`: 79 ordinary snippets; 67 leaks in six contexts) and a fifth's
 (`tests/rc10_corpora.py`): 74 ordinary snippets, as content and as tool-call arguments, must not hold or change;
 of 42 leaks, each in nine contexts -- plain, a code fence, tool-call arguments as a string and as an object, a
 tool result, a JSONL log line, an Anthropic `tool_result`, double-escaped JSON and CRLF -- 41 must hold, fail
 the image's leak check and not reach a cloud payload in clear, not even ten characters of them; the
-forty-second, a `Cookie:` header, is a pinned known miss. rc11 adds the tenth reviewer's
+forty-second, a `Cookie:` header, is a pinned known miss. A sixth reviewer's
 (`tests/rc11_corpora.py`): 82 ordinary snippets, as content and as tool-call arguments, must not hold or change;
 of 82 leaks, each in thirteen contexts -- the nine above, a JSON object as a string, an OpenAI `tool` message, a
 log line with a JSON payload, and a file cut off right after the value, with LF and with CRLF -- each leak in a
 claimed format must hold, fail the image's leak check and not reach a cloud payload in clear, in each context;
 the others are pinned known misses or documented exclusions. The image's own tests are
-`services/router/tests/test_rc*_image_fixes.py` (rc11: `test_rc11_image_fixes.py`).
+`services/router/tests/test_rc*_image_fixes.py` (`test_rc11_image_fixes.py`).
 
-**From rc12 the tests are generated, not collected** (`test_rc12_generated_matrix.py`). Each worked example in
+**The detection tests are generated, not collected** (`test_rc12_generated_matrix.py`). Each worked example in
 the table below is a registered claim (`tests/rc12_claims.py`, 132 of them; a test fails when the table has an
 example with no claim, or a claim names an example the table dropped). Each claim runs in 19 contexts -- plain,
 a code fence, LF, CRLF, a bare CR, escaped CRLF, a JSON string, a JSON object, tool-call arguments as a string
@@ -654,67 +582,70 @@ counted. Reviewers 1-5's own probe scripts run as frozen fixtures (`tests/review
 `test_rc12_reviewer_probes_1_5.py`), and the claims in this section, the release notes and SECURITY.md are
 checked by `tools/check_claims.py` in CI.
 
-**Text inside another string (rc8).** A tool call's `arguments` is a JSON *string*; text pasted into it,
+**Text inside another string.** A tool call's `arguments` is a JSON *string*; text pasted into it,
 or into a log line or a JSON value, carries its line breaks as the two characters `\n` (and `\t`,
 `\r`). The filter reads such text both ways: a string that holds a JSON object or array is decoded and
 its contents scanned (and, in the published source, masked through the decoded structure and re-encoded),
 and a literal `\n`, `\t` or `\r` counts as a line break for `KEYVALUE`, Dockerfile `ENV`, PHP `define`
-and `AUTHHEADER` -- so `...\nSECRET_KEY = '...'` holds like the unescaped line. From rc10 a line may end in
+and `AUTHHEADER` -- so `...\nSECRET_KEY = '...'` holds like the unescaped line. A line may end in
 LF, CRLF or a bare CR, or in an escape of any of them (`\n`, `\r`, `\r\n`), for each row that reads a line
 end: an unquoted `key: value` in a Windows-saved compose file, Kubernetes Secret, nested YAML or INI file, an
 HTTP header such as `X-Api-Key:`, and a tab-indented pair all hold.
 
 | kind | catches | does not hold (documentation stand-ins, code) |
 |---|---|---|
-| `SECRET` | provider keys: `sk-ant-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`, `sk-None-`, legacy `sk-`, `github_pat_`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `glpat-`, `AIza...`, `hf_...`, `sk_live_`/`sk_test_`/`rk_live_`, `xoxb-`/`xoxp-`/..., `AKIA`/`ASIA` key ids, `sk-or-v1-`, `npm_`, Google `ya29.` access tokens; (rc8) a Slack incoming-webhook URL (`hooks.slack.com/services/...`); (rc9) SendGrid `SG.` keys; (rc10) Twilio API key SIDs (`SK` + 32 hex) | a provider prefix over a run of `x`, `X`, `*` or `0` (`sk-xxxxxxxx...`, `ghp_XXXX...`); a provider's own documentation key (AWS's example key id and secret, which end in `EXAMPLE` / `EXAMPLEKEY`; anything containing `EXAMPLE`) |
-| `KEYVALUE` | an assignment (`=`, `:` or `=>`) to a key that ENDS in a credential word, with a literal value of two characters or more: `password`, `DB_PASSWORD`, `DB_PASS`, `MYSQL_PWD`, `POSTGRES_PASSWORD:`, `passphrase`, `client_secret`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `"api-key": "..."`; camelCase keys (`clientSecret`, `accessToken`, `dbPassword`, `apiToken`, `openaiApiKey`); glued keys (`PGPASSWORD`, `apikey`); PHP/Ruby `'password' => '...'`; a long command-line flag with its value (`--password X`, `--token=X`, `--api-key "X"`); a JSON pair escaped inside another string (`{\"password\": \"...\"}`). Short values count: `password=admin`, `MYSQL_ROOT_PASSWORD=pw`, `password=1234`. Also (rc7): a pair inside a nested YAML map (docker-compose `environment:`, a Kubernetes Secret's `stringData:`/`data:`, list-form `- POSTGRES_PASSWORD=...`); a JSON object pair anywhere in a request -- tool-call arguments as an object, an Anthropic `tool_use` input or `tool_result`, a tool schema's `default`/`example`/`examples`/`const` under a credential-named property; Go `:=`; prefixed string literals (`b'...'`, `r"..."`, `f"..."` without a substitution, `@"..."`) and a method called on a literal (`"...".encode()`); a URL query parameter (`?api_key=...`, `&token=...`); a key starting with `_` (`.npmrc` `_authToken=`); a quoted `curl -H 'X-API-Key: ...'`; Dockerfile `ENV KEY value`; `curl -u user:pass`; a `.netrc` `password` after a `machine` line; Docker `config.json` `"auth"` (a base64 blob); XML `<password>...</password>`; PHP `define('DB_PASSWORD', '...')`; SQL `IDENTIFIED BY '...'` / `WITH PASSWORD '...'`; (rc8) an AWS secret behind its console label (`Secret access key: ...`); (rc9) the role forms `CREATE`/`ALTER ROLE`/`USER ... [WITH] [LOGIN] [ENCRYPTED] PASSWORD '...'` (also inside `psql -c "..."`) and MySQL `SET PASSWORD [FOR ...] = '...'`; (rc10) each row above with CRLF, CR or escaped line ends; an
+| `SECRET` | provider keys: `sk-ant-`, `sk-proj-`, `sk-svcacct-`, `sk-admin-`, `sk-None-`, legacy `sk-`, `github_pat_`, `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`, `glpat-`, `AIza...`, `hf_...`, `sk_live_`/`sk_test_`/`rk_live_`, `xoxb-`/`xoxp-`/..., `AKIA`/`ASIA` key ids, `sk-or-v1-`, `npm_`, Google `ya29.` access tokens; a Slack incoming-webhook URL (`hooks.slack.com/services/...`); SendGrid `SG.` keys; Twilio API key SIDs (`SK` + 32 hex) | a provider prefix over a run of `x`, `X`, `*` or `0` (`sk-xxxxxxxx...`, `ghp_XXXX...`); a provider's own documentation key (AWS's example key id and secret, which end in `EXAMPLE` / `EXAMPLEKEY`; anything containing `EXAMPLE`) |
+| `KEYVALUE` | an assignment (`=`, `:` or `=>`) to a key that ENDS in a credential word, with a literal value of two characters or more: `password`, `DB_PASSWORD`, `DB_PASS`, `MYSQL_PWD`, `POSTGRES_PASSWORD:`, `passphrase`, `client_secret`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `"api-key": "..."`; camelCase keys (`clientSecret`, `accessToken`, `dbPassword`, `apiToken`, `openaiApiKey`); glued keys (`PGPASSWORD`, `apikey`); PHP/Ruby `'password' => '...'`; a long command-line flag with its value (`--password X`, `--token=X`, `--api-key "X"`); a JSON pair escaped inside another string (`{\"password\": \"...\"}`). Short values count: `password=admin`, `MYSQL_ROOT_PASSWORD=pw`, `password=1234`. Also: a pair inside a nested YAML map (docker-compose `environment:`, a Kubernetes Secret's `stringData:`/`data:`, list-form `- POSTGRES_PASSWORD=...`); a JSON object pair anywhere in a request -- tool-call arguments as an object, an Anthropic `tool_use` input or `tool_result`, a tool schema's `default`/`example`/`examples`/`const` under a credential-named property; Go `:=`; prefixed string literals (`b'...'`, `r"..."`, `f"..."` without a substitution, `@"..."`) and a method called on a literal (`"...".encode()`); a URL query parameter (`?api_key=...`, `&token=...`); a key starting with `_` (`.npmrc` `_authToken=`); a quoted `curl -H 'X-API-Key: ...'`; Dockerfile `ENV KEY value`; `curl -u user:pass`; a `.netrc` `password` after a `machine` line; Docker `config.json` `"auth"` (a base64 blob); XML `<password>...</password>`; PHP `define('DB_PASSWORD', '...')`; SQL `IDENTIFIED BY '...'` / `WITH PASSWORD '...'`; an AWS secret behind its console label (`Secret access key: ...`); the role forms `CREATE`/`ALTER ROLE`/`USER ... [WITH] [LOGIN] [ENCRYPTED] PASSWORD '...'` (also inside `psql -c "..."`) and MySQL `SET PASSWORD [FOR ...] = '...'`; each row above with CRLF, CR or escaped line ends; an
 unquoted value with punctuation inside it (`DB_PASSWORD=Xy7;Qz9...`, also `, ) ] } ' "` and a backtick), held and
 masked whole -- trailing punctuation still ends a value (`password: hunter2},`); Azure `AccountKey=` /
-`SharedAccessKey=`; an XML value on its own line between the tags; a NUMBER in an object pair (`{"password": 84729163}`, at the same length floor as text); (rc11) a quoted value with an escaped quote inside it (`DB_PASSWORD="Zq\"Lk8..."`), a value cut off before its closing quote or tag -- a truncated file read (`SECRET_KEY = 'Qyk4...`, `<password>...`, `define('DB_PASSWORD', '...`, `PASSWORD '...`), six characters or more -- a prefixed literal written inside escaped JSON (`@\"...\"`, `r\"...\"`), and JSON encoded twice | a value containing `EXAMPLE` (AWS's documented example keys -- the same exclusion as the `SECRET` row, applied to assignments too: `password = "...EXAMPLE..."` does not hold); (rc11) a variable as the value in an argument list or after a quoted key in a dict literal (`f(token=tok)`, `def f(token=None)`, `{'password': pw}`) and a generic call or type (`writable<string | null>(null)`); `max_tokens=4096`, `max_token=4096`, `token_type: bearer`, `password_policy: ...`, `secret_name: ...`, `bypass=1`, prose (`password: my dog` -- with `:` and no quotes the value must be the whole rest of the line), form and schema words (`Password: required`, `secrets: inherit`), a short number for a non-password word (`token=42`), masked (`********`), placeholders (`password=password`, `changeme`, `your_password_here`), templates (`${X}`, `${ X }`, `${{ secrets.X }}`, `{{x}}`, `<your-token>`), references and code (`os.environ[...]`, `cfg.secret`, `useToken()`, `env::var(...)`, `API_KEY`, `password == x`, a member access such as `response.token` or `import.meta.env.X`, `await getToken()`, `new Token()`, a shell substitution `$(...)` or backticks (also inside double quotes), a placeholder behind a provider prefix (`sk-xxxxxxxx`), a concatenation `'Bearer ' + t`), SQL placeholders (`$1`, `:token`, `@token`), `${VAR:0:4}`, `pwd: /var/www`; short flags (`-p`); stand-ins (`REPLACE_ME`, `CHANGEME`, `YOUR_API_KEY_HERE`, `insert-your-key-here`); an f-string with a substitution (`f"Bearer {t}"`); `auth:` set to anything but a base64 blob (`auth: true`, `auth: basic`); (rc8) a type annotation after `:` -- a primitive type word or a CamelCase type name (`password: SecretStr`, `private_key: bytes`, `apiKey: ApiKey;`, `access_token: AccessToken`, `token: jwt`); (rc9) a constant named after itself (`SET_TOKEN = 'SET_TOKEN'`, `'auth/SET_TOKEN'`), `PASSWORD NULL`, `password_encryption = '...'` |
-| `AUTHHEADER`, `BEARER` | `Authorization: Basic|Bearer|Token ...`, a bare `Bearer <token>`; (rc8) the header written as code or JSON: `{"Authorization": "Basic ..."}`, `{'Authorization': 'Token ...'}`, `headers["Authorization"] = "..."`, `req.Header.Set("Authorization", "...")`, a JS object, a JSON pair whose key is `authorization` or `proxy-authorization`, and `Proxy-Authorization:`; (rc9) the whole token, base64 `+`, `/` and `=` included, and a JSON-escaped `\/`; (rc10) a percent-encoded
+`SharedAccessKey=`; an XML value on its own line between the tags; a NUMBER in an object pair (`{"password": 84729163}`, at the same length floor as text); a quoted value with an escaped quote inside it (`DB_PASSWORD="Zq\"Lk8..."`), a value cut off before its closing quote or tag -- a truncated file read (`SECRET_KEY = 'Qyk4...`, `<password>...`, `define('DB_PASSWORD', '...`, `PASSWORD '...`), six characters or more -- a prefixed literal written inside escaped JSON (`@\"...\"`, `r\"...\"`), and JSON encoded twice | a value containing `EXAMPLE` (AWS's documented example keys -- the same exclusion as the `SECRET` row, applied to assignments too: `password = "...EXAMPLE..."` does not hold); a variable as the value in an argument list or after a quoted key in a dict literal (`f(token=tok)`, `def f(token=None)`, `{'password': pw}`) and a generic call or type (`writable<string | null>(null)`); `max_tokens=4096`, `max_token=4096`, `token_type: bearer`, `password_policy: ...`, `secret_name: ...`, `bypass=1`, prose (`password: my dog` -- with `:` and no quotes the value must be the whole rest of the line), form and schema words (`Password: required`, `secrets: inherit`), a short number for a non-password word (`token=42`), masked (`********`), placeholders (`password=password`, `changeme`, `your_password_here`), templates (`${X}`, `${ X }`, `${{ secrets.X }}`, `{{x}}`, `<your-token>`), references and code (`os.environ[...]`, `cfg.secret`, `useToken()`, `env::var(...)`, `API_KEY`, `password == x`, a member access such as `response.token` or `import.meta.env.X`, `await getToken()`, `new Token()`, a shell substitution `$(...)` or backticks (also inside double quotes), a placeholder behind a provider prefix (`sk-xxxxxxxx`), a concatenation `'Bearer ' + t`), SQL placeholders (`$1`, `:token`, `@token`), `${VAR:0:4}`, `pwd: /var/www`; short flags (`-p`); stand-ins (`REPLACE_ME`, `CHANGEME`, `YOUR_API_KEY_HERE`, `insert-your-key-here`); an f-string with a substitution (`f"Bearer {t}"`); `auth:` set to anything but a base64 blob (`auth: true`, `auth: basic`); a type annotation after `:` -- a primitive type word or a CamelCase type name (`password: SecretStr`, `private_key: bytes`, `apiKey: ApiKey;`, `access_token: AccessToken`, `token: jwt`); a constant named after itself (`SET_TOKEN = 'SET_TOKEN'`, `'auth/SET_TOKEN'`), `PASSWORD NULL`, `password_encryption = '...'` |
+| `AUTHHEADER`, `BEARER` | `Authorization: Basic|Bearer|Token ...`, a bare `Bearer <token>`; the header written as code or JSON: `{"Authorization": "Basic ..."}`, `{'Authorization': 'Token ...'}`, `headers["Authorization"] = "..."`, `req.Header.Set("Authorization", "...")`, a JS object, a JSON pair whose key is `authorization` or `proxy-authorization`, and `Proxy-Authorization:`; the whole token, base64 `+`, `/` and `=` included, and a JSON-escaped `\/`; a percent-encoded
 byte (`%2F`) and an inner `:` | code that builds the header (`f'Token {t}'`, `'Bearer ' + t`, `"Bearer "+tok`), a template (`Bearer ${TOKEN}`), a placeholder (`Basic <base64>`), prose (`bearer token/credential`) |
-| `PEM` | private key blocks: RSA, EC, OPENSSH, PKCS#8, encrypted, PGP; (rc8) a base64-encoded private key block (kubeconfig `client-key-data`, a Kubernetes `tls.key`); (rc9) a key with NO END line (a truncated file read, `head id_rsa`): the BEGIN line and each key-body line after it -- base64, a PEM header, blank -- joined by real or escaped (`\n`) line breaks | a base64 certificate (`certificate-authority-data`) -- it is public |
-| `DBURL` | a password in the user-info part of a connection URL (postgres, mysql, redis, ...); (rc10) a password
+| `PEM` | private key blocks: RSA, EC, OPENSSH, PKCS#8, encrypted, PGP; a base64-encoded private key block (kubeconfig `client-key-data`, a Kubernetes `tls.key`); a key with NO END line (a truncated file read, `head id_rsa`): the BEGIN line and each key-body line after it -- base64, a PEM header, blank -- joined by real or escaped (`\n`) line breaks | a base64 certificate (`certificate-authority-data`) -- it is public |
+| `DBURL` | a password in the user-info part of a connection URL (postgres, mysql, redis, ...); a password
 that contains `@`, masked to the last `@` before the host | a `${DB_PASSWORD}`-style template in that position |
 | `JWT`, `HEXSECRET` | a JSON Web Token; a hex run of 32+ characters with a credential word in the 64 characters before it, on the same line (`api key`, `key`, `token`, `secret`, `password`, `auth`, `bearer`, `signature`, `hmac`, `private key`) | a hex run with no credential word before it: `sha256sum` output, `Digest: ...`, an image id, a git SHA, an MD5, a UUID without dashes, a request id; a digest-labelled value (`sha256:`, `md5`, `checksum=`) |
 | `PRIVIP`, `CGNAT`, `PRIVIP6` | RFC 1918, link-local `169.254/16`, CGNAT `100.64/10`, IPv6 unique-local with a host part -- also inside a tag (`<host>ADDR</host>`), in angle brackets (`<ADDR>`), after a shell redirect (`>ADDR`) or an underscore (`host_ADDR`) | a four-part version pinned with `==`/`>=`/`~=`, bounded by `<` or `>` against a package name (`pkg<ADDR`, where ADDR is a four-part number), or written with a leading `v`; a bare IPv6 prefix with no host part |
 | `INTERNALHOST` | hosts on private DNS suffixes: `*.internal`, `*.local`, `*.lan`, `*.corp`, `*.intranet`, `*.home.arpa` -- including in a URL, as an `ssh`/`curl` target and in prose, with any first label (`app` or `config` followed by a private suffix) | code: the suffix word used as a call or in an attribute chain (Python's thread-local helper, an object attribute), and a dotted name starting with a common code name (`self`, `app`, `config`, `ctx`, ...) when it is assigned, called, subscripted, or is the right-hand side of an assignment or a call argument |
 | `WINPATH`, `NIXPATH`, `UNCPATH` | `C:\Users\<name>\...` (either slash, any case, and with doubled backslashes as pasted from JSON or a Python string), `/home/<name>`, `/Users/<name>`, `\\host\share` (also doubled) | placeholder users: `user`, `username`, `you`, `me`, `Public`, `Shared`; the default account of a CI runner or a stock cloud image (`runner`, `ubuntu`, `ec2-user`, `vagrant`, `circleci`, `travis`) |
-| `EMAIL` | an e-mail address | reserved example domains (`example.com`/`.org`/`.net`, `.example`, `.test`, `.invalid`, `.localhost`), `@users.noreply.github.com`, `git@host` / `hg@host` -- an SSH remote, not a person (`git@host:org/repo.git`, and from rc11 `ssh git@github.com`), the user part of a URL (`ssh://git@host/org/repo`) |
+| `EMAIL` | an e-mail address | reserved example domains (`example.com`/`.org`/`.net`, `.example`, `.test`, `.invalid`, `.localhost`), `@users.noreply.github.com`, `git@host` / `hg@host` -- an SSH remote, not a person (`git@host:org/repo.git`, and `ssh git@github.com`), the user part of a URL (`ssh://git@host/org/repo`) |
 | `TERM` | any word in `BIFROST_PRIVACY_TERMS` | |
 | `SCAN_ERROR` | a message the scanner cannot read, or nested deeper than it reads -- held unconditionally: also with the
-leak check off, for an exempt source and with the filter off (the image from rc10) | |
+leak check off, for an exempt source and with the filter off  | |
 
-**JSON escapes** (rc9): text that carries JSON string escapes but is not one JSON value -- a JSONL log, a log
+**JSON escapes**: text that carries JSON string escapes but is not one JSON value -- a JSONL log, a log
 line with a prefix -- is also read through them (`\/` -> `/`, `\u0026` -> `&`, `\u003d` -> `=`, ...), so
 `pgsql:\/\/user:pw@...` and `?q=1\u0026api_key=...` are read as written; the mask maps what it finds back onto the
-escaped text. From rc11 the view decodes each string escape (`\"`, `\'`, `\\`, `\n`, `\r`, `\t`, `\/` and
+escaped text. The view decodes each string escape (`\"`, `\'`, `\\`, `\n`, `\r`, `\t`, `\/` and
 `\uXXXX`) and is taken again over its own result, up to three levels, so a prefixed literal written inside JSON
 (`@\"...\"`, `r\"...\"`) and JSON encoded twice (a JSON string holding JSON text) are read as written.
-From rc12 the hold, the mask and the leak check read one canonical set of views of each string
+The hold, the mask and the leak check read one canonical set of views of each string
 (`egress_shapes.canonical_views`, the same module in both trees): the text as written, its line endings
 normalised (CRLF and a bare CR read as LF), and each escape level decoded (up to three), each with a map back to
-the original characters. A shape found in any view is masked in the original.
+the original characters. A shape found in any view is masked in the original. The views also read each line
+without its decoration and trailing blanks -- `cat -n` and the Read tool's `12→` numbering, a diff's `+` / `-`,
+a `> ` quote, a `docker build` step (`Step 4/9 : `) or a BuildKit step (`#5 [3/6] `) -- and the text with its HTML
+character references (`&quot;`, `&#34;`) and its percent-encoding (`%22`, `%3D`, two or more) decoded.
 
-**The mask is best-effort, and it fails closed (rc11).** Like the filter, the mask recognises the shapes in the
+**The mask is best-effort, and it fails closed.** Like the filter, the mask recognises the shapes in the
 table below and nothing else. Within that, one rule does not depend on finding the exact end of a value: when a
 credential's value is quoted, escaped (`"...\"..."`), carries a string prefix (`@"..."`, `r"..."`), is cut off
 before its closing quote or tag, or was found only through an unescaped view of the text (escaped or
 double-escaped JSON), the mask replaces everything from the start of the value to the end of its logical line --
-the next CR, LF, or escaped `\r` / `\n`. From rc12 the rule is the same for an unquoted value, and only a CLEANLY
+the next CR, LF, or escaped `\r` / `\n`. The rule is the same for an unquoted value, and only a CLEANLY
 quoted one stops early: one quote character at each end, no quote, backslash or line break inside, and nothing
 after the closing quote but spaces and the end of the line, `,`, `;`, `)`, `]`, `}` or a comment. That value is
 masked to its closing quote (`password = "..."  # rotate yearly` keeps the comment); anything else goes to the
 end of the line, with the same extent under LF, CRLF, a bare CR and their escapes. The rest of that line is lost to the cloud model; the credential is not
 sent. And the leak check refuses a payload in which value text is still glued to a placeholder -- eight or more
 value characters directly after it, or after one quote, the sign that a mask stopped inside a value -- as it
-refuses a key body after a PEM placeholder or base64 after a BEARER placeholder (rc9), a KEYVALUE placeholder
+refuses a key body after a PEM placeholder or base64 after a BEARER placeholder, a KEYVALUE placeholder
 followed by punctuation and more value characters, a DBURL placeholder followed by a second `...@` before the
-host, and a BEARER placeholder followed by `:` or `%` (rc10). A provider token cut off by a truncation -- the text
+host, and a BEARER placeholder followed by `:` or `%`. A provider token cut off by a truncation -- the text
 ends inside it, or the next line is a `[... truncated ...]` marker -- is held and masked from its prefix when what
 is left reads as key material (a digit, or both cases; `AKIA` / `ASIA` and Twilio `SK` by their charset), and an
-element cut off inside its closing tag (`<password>...</pa`) is read as unterminated (rc11). The generated matrix
-found three more cut-off shapes, held and masked from rc12 at a cut (the text ends, or a truncation line
+element cut off inside its closing tag (`<password>...</pa`) is read as unterminated. The generated matrix
+found three more cut-off shapes, held and masked at a cut (the text ends, or a truncation line
 follows): a `Bearer` token shorter than its usual minimum, a connection URL cut before `@host` whose "port" is not
 a number, and a quoted command-line flag value (`--api-key "...`) with no closing quote. A credential the
 patterns do not recognise at all is neither held nor masked (see Known misses).
@@ -729,17 +660,20 @@ contains `/`; a short command-line flag (`mysql -p...`); a
 credential in a sentence with no assignment ("the password is hunter2"); a YAML block scalar
 (`password: |` with the value on the next line); PowerShell `ConvertTo-SecureString "..."`; a
 Java-style setter (`setPassword("...")`); a Python tuple (`('password', '...')`); a `Cookie:` header;
-a Docker `"auth"` value that is not base64; (rc8) an unquoted password after `:` that is itself a CamelCase
+a Docker `"auth"` value that is not base64; an unquoted password after `:` that is itself a CamelCase
 pair of words (`password: CorrectHorse`), which reads as a type annotation; a credential split across two
 content parts; and `.netrc`
-lines with no `machine` line before them (pinned by `test_rc7_known_misses`); (rc9) a credential in a CSV or
+lines with no `machine` line before them (pinned by `test_rc7_known_misses`); a credential in a CSV or
 markdown-table column, a YAML anchor value (`password: &pw ...`), `redis-cli -a <password>` and an htpasswd
-bcrypt line (pinned by `test_known_miss_pinned` and `test_rc9_unclaimed_rows_pinned`); (rc11) Terraform's
+bcrypt line (pinned by `test_known_miss_pinned` and `test_rc9_unclaimed_rows_pinned`); Terraform's
 `variable "db_password" { default = "..." }` (the key is `default`), `gh secret set NAME --body "..."` and an
 unquoted value with a space in it after `:` (`password: two words` reads as prose) (pinned by
-`test_rc11_known_misses_pinned`); (rc12) a JWT cut off inside its payload -- two segments and no signature is
-what the JWT row excludes (pinned in `KNOWN_CELL_MISSES` of `test_rc12_generated_matrix.py`). Put such values in
-`BIFROST_PRIVACY_TERMS` if they matter to you. **Known false positives**: an address on a domain
+`test_rc11_known_misses_pinned`); a JWT cut off inside its payload -- two segments and no signature is
+what the JWT row excludes (pinned in `KNOWN_CELL_MISSES` of `test_rc12_generated_matrix.py`); a literal that
+follows a reference in a fallback expression (`process.env.API_KEY || "..."`, `token ?? "..."`), which reads as
+code; an UNQUOTED value followed by a remark on its line (`password = value (old)`), which reads as a call; and line
+numbering other than `cat -n`'s tab and the Read tool's arrow (`12: ENV API_TOKEN ...`) (pinned by
+`test_rc13_known_misses_pinned`). Put such values in `BIFROST_PRIVACY_TERMS` if they matter to you. **Known false positives**: an address on a domain
 the filter cannot tell from a real one (`foo@bar.baz`), a four-part version written without an
 operator or a `v`, container or cluster addresses (Docker's and Kubernetes' default ranges), which
 are private addresses, and a pagination cursor named like a token (`nextPageToken: "CAoQAA"`).
@@ -748,9 +682,9 @@ The published source also MASKS the credential kinds (`SECRET`, `KEYVALUE` value
 `BEARER`, `PEM`, `DBURL` passwords, `JWT`, `HEXSECRET`) in each request it does send to a cloud
 tier -- the same definitions the hold uses (`egress_shapes.py`), in each string the hold reads:
 content of any shape, nested tool results, tool-call arguments as a string or an object, message
-`name`, and the tool definitions, and (rc7) JSON object pairs, whose value is replaced and key kept.
+`name`, and the tool definitions, and JSON object pairs, whose value is replaced and key kept.
 Each shape is decided against the original text before anything is replaced. The mask reads the same
-shapes as the hold, carries a quoted, escaped or truncated value to the end of its line (rc11, above), and the
+shapes as the hold, carries a quoted, escaped or truncated value to the end of its line (above), and the
 leak check refuses a recognised credential the mask left -- all of it best-effort detection, not a guarantee. That matters when a request is allowed out by `X-Bifrost-Egress: cloud`,
 an exempt source, or `BIFROST_PRIVACY_FILTER=off`. The image has no mask: a credential holds the
 request instead (with the leak check on, even for an exempt source or with the filter off).
@@ -766,7 +700,7 @@ request instead (with the leak check on, even for an exempt source or with the f
 | `BIFROST_PRIVACY_FILTER` | `off` disables the filter (the header still works) | on |
 | `BIFROST_PRIVACY_TERMS` | comma list of your own private words (hostnames, user and project names), matched case-insensitively as whole words | unset (none) |
 | `BIFROST_PRIVACY_EXEMPT_SOURCES` | comma list of `X-Bifrost-Source` values the filter skips (the leak check still applies) | unset (none exempt) |
-| `BIFROST_EGRESS_LEAK_ENFORCE` | `0` turns the leak check's refusal into a log line -- except for a payload the router cannot read (`SCAN_ERROR`), which is held either way (rc10) | `1` (refuse) |
+| `BIFROST_EGRESS_LEAK_ENFORCE` | `0` turns the leak check's refusal into a log line -- except for a payload the router cannot read (`SCAN_ERROR`), which is held either way | `1` (refuse) |
 
 Put your terms in the deployment environment, not in a file in this repository. The filter reads
 each string anywhere in a message -- content of any shape, nested tool results, tool-call
@@ -795,13 +729,13 @@ tier a `3-*` name or keep it out of bands that must stay on your machine.
 
 A request may carry `"thinking": true` or `"thinking": false`. Only a JSON boolean counts. A
 tier opts in by adding `"thinking": True` (the model can reason; off unless the caller asks)
-or `"thinking": False` (always off) to its `TIER_BACKENDS` entry in `config.py`. A request
+or `"thinking": False` (off) to its `TIER_BACKENDS` entry in `config.py`. A request
 that sends a think value goes to ollama's native `/api/chat`, because the OpenAI-compatible
 endpoint ignores the field. Tiers without the key behave exactly as before v1.1, unless the caller
 sends an explicit `"thinking": false`.
 
 On that native path only: if a reasoning model spends its whole reply on thinking and then
-stops, that text is returned as the answer, the same way with and without streaming, and never
+stops, that text is returned as the answer, the same way with and without streaming, and not
 when the model was cut off by the token limit. A request that sends no thinking value to a tier
 that declares none still takes the pre-1.1 `/v1` path, where this promotion does not happen. No
 tier in the shipped `config.py` declares `thinking`, so out of the box promotion applies only to
@@ -832,7 +766,7 @@ configuration:
    `3-gemini` (Gemini 2.5 Flash). `3-gemini` is retired, and the cascade is now `3-claude`
    (`claude-sonnet-4-5`), the tier FRONTIER already used; the TWO_PASS reviewer for COMPLEX
    follows it. Claude is billed per token at a higher rate than Gemini Flash.
-   - **A deployment with only a Gemini key** (no `ANTHROPIC_API_KEY`) now fails every COMPLEX
+   - **A deployment with only a Gemini key** (no `ANTHROPIC_API_KEY`) now fails each COMPLEX
      request in those modes where v1.0 answered it. Either set `ANTHROPIC_API_KEY`, or restore
      Gemini: add a `T3_GEMINI` entry back to `TIER_BACKENDS` in `services/router/config.py`
      (`type: openai_compat`, `provider: gemini`, `model: gemini-2.5-flash`) and put `Tier.T3_GEMINI`
@@ -844,7 +778,7 @@ configuration:
    `EGRESS_HOLD_NO_LOCAL_TIER`** where v1.0 sent it to the cloud. See "Keeping private requests
    local" above for what counts and for the three ways to keep those callers working.
 3. **TWO_PASS replies end with the backend's real `finish_reason`** (`length` when the draft or
-   the review hit `max_tokens`) instead of always `stop`.
+   the review hit `max_tokens`) instead of a fixed `stop`.
 4. **A credential the patterns recognise is refused at the cloud boundary** (the leak check, on by
    default). In the image that includes requests from an exempt source and requests with the filter
    off; in the published source, recognised credentials are masked and anything recognised that is
@@ -869,8 +803,8 @@ In the published source (`harness/router/`), also:
 
 - Docker with Compose **v2.24 or newer** -- `compose.yaml` uses `env_file: required: false`.
 - An **ollama you already run**, reachable from this host.
-- The four runtime JSON files in `deploy/config/` (see below). The `.example.json` files exist;
-  their **schemas** do not, so copying them is not yet enough to run.
+- The four runtime JSON files in `deploy/config/`, as files: copy the `.example.json` placeholders.
+  The image does not read them; Compose mounts them.
 
 ### Environment
 
@@ -896,7 +830,7 @@ to `http://router:8080...` itself, and `RAMEAU_OLLAMA_URL` is the one value you 
 **`RAMEAU_OLLAMA_URL` is required and has no default.** It is declared
 `${RAMEAU_OLLAMA_URL:?...}`, so Compose refuses to *interpolate the file* without it -- which
 means `up`, `build`, `config` and `ps` all stop with the registry's own message, not just
-`up`. There is no default because every plausible default is wrong: inside a container,
+`up`. There is no default because each plausible default is wrong: inside a container,
 loopback is the container. On Docker Desktop, and on Linux given the `extra_hosts` above,
 `http://host.docker.internal:11434` reaches an ollama on the host.
 
@@ -910,7 +844,7 @@ on 2026-11-02, Compose v5.6.1.
 
 **The five optional endpoints go in `deploy/profiles/compose.env`** -- `RAMEAU_EMBED_URL`,
 `RAMEAU_ARBITER_URL`, `RAMEAU_KB_URL`, `RAMEAU_BROADCASTER_URL`, `RAMEAU_SEARCH_URL`. That is
-what `deploy/README.md` step 1 has always told you to do, and as of this change it is also
+what `deploy/README.md` step 1 has told you to do from the start, and as of this change it is also
 what works. For these five the shell and `deploy/.env` do **not** reach the router.
 
 **`RAMEAU_OLLAMA_URL` goes in the shell or in `deploy/.env`** -- and *not* in
@@ -927,7 +861,7 @@ refusing, with the registry's own message -- which now names the right file.
 
 **Why the five moved.** Until this change they were re-declared under the router's
 `environment:` key as `${VAR:-}`, and `environment:` outranks `env_file:`. With nothing in
-the interpolation environment each one resolved to the **empty string** and overrode whatever
+the interpolation environment each one resolved to the **empty string** and overrode what
 the operator had written, and because the resolver treats empty as unset the router then
 reported them as not configured. Nothing failed: the stack came up, `config` parsed, and the
 endpoints were simply absent. Three forms were measured, and only one lets the file through:
@@ -953,11 +887,11 @@ cp <the four>.example.json config/   # then drop the .example from each name
 ```
 
 The four are `fleet_config.json`, `capability_registry.json`, `capability_profiles.json` and
-`bifrost_shell_policy.json`. Each is read by the application as
-`Path(__file__).parent / "<name>.json"`, so `compose.yaml` mounts them one file at a time to
+`bifrost_shell_policy.json`. The published source reads each as
+`Path(__file__).parent / "<name>.json"` (the image reads none of them), so `compose.yaml` mounts them one file at a time to
 exact paths rather than mounting a directory -- a directory mounted onto `/app` would shadow
-the application code. They are mounted read-only, so the container cannot drift from what you
-edited, and `fleet_config.json` re-reads on mtime change on every request, so editing it
+the application code. They are mounted read-only, so the container does not drift from what you
+edited; in the published source `fleet_config.json` re-reads on mtime change, so editing it
 re-tiers a **running** router with no restart.
 
 The `.example.json` sources exist, and **each is a placeholder rather than a derived schema.**
@@ -989,7 +923,7 @@ python shared/resolver.py --write-examples
 
 That writes bytes rather than printing for a shell to redirect. The redirect forms
 (`--env-example`, `--compose-example`) still exist, but on Windows Python's text-mode stdout
-emits CRLF whatever shell runs it, so the content comes out right and the bytes wrong -- and
+emits CRLF under any shell, so the content comes out right and the bytes wrong -- and
 the test that compares file to generator then fails for a reason with no visible cause.
 
 ### How the no-egress profile differs
@@ -1001,7 +935,7 @@ resolver -- enforced by the network stack rather than by anything the applicatio
 
 It is an overlay rather than a Compose `profiles:` key because `profiles:` selects which
 *services* run and cannot change a network's properties. Expressing it as a profile would
-mean a second copy of every service on a second network, and two definitions of one service
+mean a second copy of each service on a second network, and two definitions of one service
 drift.
 
 Three limits, stated because they are otherwise assumed to be covered:
@@ -1028,7 +962,7 @@ returning 200 is not sufficient evidence that a build is good.
 
 `bifrost_delegate.py` is read off disk with `ast` and is imported by nothing. A build context
 computed from an import closure therefore drops it -- after which the tool loop refuses
-**every delegated leaf**, fail-closed, while `/health` still answers 200. A healthcheck on
+**each delegated leaf**, fail-closed, while `/health` still answers 200. A healthcheck on
 health would read green on exactly that failure and declare the container ready. So the
 acceptance test has to **exercise one delegated leaf**; anything less tests that the process
 started.
@@ -1048,33 +982,20 @@ green while generation is failing. For liveness only, the application serves `/l
 
 ### What works today, and what is blocked
 
-Rows marked 2026-11-02 were measured on Docker 29.4.2 / Compose v5.1.3; the build row is from
-the CI runner at `30ba18d` on `main`, docker 28.0.4.
+The `config` rows were measured on 2026-11-02 on Docker 29.4.2 / Compose v5.1.3; the build and
+test rows are what CI runs on each push.
 
 | step | state |
 |---|---|
-| `python -m pytest` (the whole suite) | **works.** 2,156 passed, 5 skipped, 1 xfailed, 0 failures, 0 errors. |
+| `python -m pytest` (the whole suite) | **works.** CI runs it on each push with `.env.example` sourced; the count is in the run's log. |
 | `python -m pytest shared/test_resolver.py` | **works.** 87 passed when last measured alone. |
 | `python shared/resolver.py --write-examples` | **works.** Regenerates both example env files, and CI regenerates-and-diffs to keep that true. |
 | `docker compose -f deploy/compose.yaml config` | **works.** Parses and resolves all three services, with `RAMEAU_OLLAMA_URL` set. |
 | `docker compose -f deploy/compose.yaml -f deploy/compose.no-egress.yaml config` | **works.** Parses and resolves. |
 | the same, with `RAMEAU_OLLAMA_URL` unset | **fails, correctly.** `required variable RAMEAU_OLLAMA_URL is missing a value`. This is the designed behavior and CI asserts it. |
 | `docker compose build` | **works.** All three images build on the runner. |
-| `docker compose up` | **blocked, on configuration rather than code.** The router needs the four runtime JSON files and this repository has not derived their schemas; `shell-mcp` needs a bearer token you generate. |
-| copying the four runtime JSON files | **works, and does not get you a running router.** `deploy/config/*.example.json` exist as placeholders; their schemas have not been derived. |
-
-Until step 4 landed, `build` and `up` both failed before reaching any instruction in any
-Dockerfile -- `unable to prepare context: path "...\services\router" not found`, which arrived
-before anything was downloaded. That is no longer reachable, and it is worth knowing it was
-never a misconfiguration to debug: it was step 4 of the assembly order not having happened.
-What remains between a green build and a running stack is the runtime config, which is a
-smaller and much better-defined gap.
-
-All three images now build from this tree, on the CI runner at `30ba18d`. Before step 4 the
-Dockerfiles had only been exercised against a throwaway stub context, created and then
-discarded; the digest-pinned base images resolved when that was done on 2026-11-02. Nothing
-from that stub is in this repository -- `services/` holds the assembled source and nothing
-else, which was the point of keeping it absent rather than ignored until the day it appeared.
+| `docker compose up` | **the router starts** and answers `/health` without the four runtime JSON files (reviewed on 2026-12-02 with `--network none`); generation needs a reachable ollama. The files must exist for Compose's bind mounts; `shell-mcp` needs a bearer token you generate. |
+| copying the four runtime JSON files | **works.** `deploy/config/*.example.json` are placeholders; the image does not read them. |
 
 ## Provenance, stated plainly
 
@@ -1083,9 +1004,10 @@ multi-host setup. The private deployment is not published and its history is not
 repository's history: this tree is assembled from an allowlisted, credential-scrubbed
 subset, and its git history begins at that assembled state.
 
-Anything this README claims about behavior is either in the code in this repository or it
-is removed from this README. Measured figures carry the configuration they were measured on,
-or they are not quoted.
+A claim this README makes about behaviour should be in the code in this repository; one found
+to be false is corrected or removed. `tools/check_claims.py` (CI) holds the safety claims to tests:
+a sentence with an absolute word, or one that says what does or does not leave the machine, must be
+registered with a test. Measured figures carry the configuration they were measured on.
 
 ## Contributing
 
