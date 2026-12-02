@@ -192,7 +192,7 @@ def _strings(value, out, depth=0, cred_key=None):
         raise _Unreadable("nesting too deep")
     if isinstance(value, str):
         out.append(value)
-        for view in _shapes.unescaped_views(value):   # rc11 (review 10, B2/B4): every escape, every level
+        for view in _shapes.canonical_views(value):   # rc12: line endings + every escape, every level
             out.append(view[0])
         dec = _shapes.json_container(value)          # rc8 (review 7, B2): a JSON string's contents too
         if dec is not None:

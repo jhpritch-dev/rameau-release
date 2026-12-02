@@ -89,9 +89,9 @@ def _never_clear(messages, secret):
 @pytest.mark.parametrize("line", [
     'DB_PASSWORD="Zq\\"' + V + '"',                  # escaped quote inside
     "DB_PASSWORD='Zq\\'" + V + "'",
-    'password = @"' + V + '";',                       # prefixed literal
+    'password = @"Zq\\"' + V + '";',               # prefixed literal with an escaped quote inside
     "SECRET_KEY = '" + V,                             # unterminated
-    'api_key: "' + V + '" # rotate yearly',           # quoted, then a comment: still to the end of the line
+    'api_key: "' + V + '\'" # rotate yearly',        # a second quote character inside: not cleanly quoted
 ])
 @pytest.mark.parametrize("eol", ["\n", "\r\n", "\r", "\\n", "\\r\\n"])
 def test_failclosed_quoted_value_masked_to_end_of_line(line, eol):
@@ -102,13 +102,24 @@ def test_failclosed_quoted_value_masked_to_end_of_line(line, eol):
     assert V not in out and V[:8] not in out, out
 
 
-@pytest.mark.parametrize("text,kept", [
-    ("PORT=5432 DB_PASSWORD=Xy7Qz9" "vN2pLk # note\n", " # note"),       # unquoted: its own extent, as before
-    ("password=hunter2-" + V + ", user=bob\n", ", user=bob"),
+@pytest.mark.parametrize("text,kept,gone", [
+    # rc12: an UNQUOTED value is masked to the end of its line (rc11 kept its own extent)
+    ("PORT=5432 DB_PASSWORD=Xy7Qz9" "vN2pLk # note\nNEXT=1", "PORT=5432 DB_PASSWORD=", " # note"),
+    ("password=hunter2-" + V + ", user=bob\nNEXT=1", "password=", ", user=bob"),
+    # rc12: a CLEANLY quoted value followed by a separator, a comment or a bracket keeps what follows
+    ('api_key: "' + V + '" # rotate yearly\nNEXT=1', " # rotate yearly", None),
+    ('connect(password="' + V + '", host="db")\nNEXT=1', ', host="db")', None),
+    ('password = @"' + V + '";\nNEXT=1', ";", None),
 ])
-def test_failclosed_unquoted_value_keeps_its_own_extent(text, kept):
-    out, _ = _mask(text)
-    assert kept in out and V not in out, out
+def test_failclosed_unquoted_value_keeps_its_own_extent(text, kept, gone):
+    """rc12's conservative mask: cleanly quoted -> to the closing quote; anything else -> to the end of the line."""
+    for eol in ("\n", "\r\n", "\r", "\\n", "\\r\\n"):
+        t = text.replace("\n", eol)
+        out, _ = _mask(t)
+        assert kept in out and V not in out and V[:8] not in out, (eol, out)
+        assert out.endswith(eol + "NEXT=1"), (eol, out)
+        if gone:
+            assert gone not in out, (eol, out)
 
 
 @pytest.mark.parametrize("text,kind", [
@@ -392,7 +403,7 @@ def _ls(mode, tmp_path):
     p = tmp_path / "ls_probe.py"
     p.write_text(_LS_PROBE, encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("LANGSMITH_", "LANGCHAIN_", "BIFROST_AIR"))}
-    r = subprocess.run([sys.executable, "-I", str(p), mode, ROUTER], capture_output=True, text=True, timeout=120,
+    r = subprocess.run([sys.executable, "-I", "-B", str(p), mode, ROUTER], capture_output=True, text=True, timeout=120,
                        env=env)
     lines = {ln.split(" ", 1)[0]: ln.split(" ", 1)[1] for ln in r.stdout.splitlines() if " " in ln}
     assert "ATTEMPTS" in lines, (r.returncode, r.stdout[-500:], r.stderr[-1500:])
@@ -500,7 +511,6 @@ def test_should_fix_example_exclusion_documented_for_keyvalue():
 @pytest.mark.parametrize("text", [
     'variable "db_password" {\n  default = "' + V + '"\n}\n',            # Terraform: the key is `default`
     'gh secret set API_TOKEN --body "' + V + '"\n',
-    "postgres://app:" + V,                                                 # a DB URL cut off before @host
     "db:\n  password: two " + V + "\n",                                  # an unquoted value with a space
 ])
 def test_rc11_known_misses_pinned(text):
@@ -512,7 +522,7 @@ def test_rc11_known_misses_listed_in_the_readme():
     with open(os.path.join(REPO, "README.md"), encoding="utf-8") as f:
         readme = f.read()
     km = readme[readme.index("**Known misses**"):readme.index("**Known false positives**")]
-    for needle in ("variable \"db_password\"", "gh secret set", "before `@host`", "two words"):
+    for needle in ("variable \"db_password\"", "gh secret set", "two words"):
         assert needle in km, needle
 
 
@@ -569,8 +579,12 @@ def test_rc11_unclaimed_rows_pinned(name):
 
 @pytest.mark.parametrize("name", sorted(TRUNCATED_KNOWN_MISS))
 def test_rc11_truncated_dburl_known_miss_pinned(name):
+    """rc11 pinned a connection URL cut off before `@host` as a known miss. rc12 reads it: at a cut, a `user:x` whose
+    "port" is not a number cannot be `host:port` (egress_shapes.DBURLCUT). Now held, and masked."""
     _n, text, secret, _k = next(r for r in CRED if r[0] == name)
-    assert pf.private_kinds(contexts(text, secret)["truncated"]) == [], name
+    msgs = contexts(text, secret)["truncated"]
+    assert pf.private_kinds(msgs) == ["DBURL"], name
+    _never_clear(msgs, secret)
 
 
 @pytest.mark.parametrize("text", FP)

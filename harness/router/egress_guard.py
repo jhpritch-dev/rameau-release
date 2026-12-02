@@ -148,6 +148,21 @@ def _quoted_value(text: str, a: int, b: int) -> bool:
     return _QUOTED_START.match(text, a, b) is not None
 
 
+# rc12: the conservative mask. A KEYVALUE-family value is masked to its closing delimiter ONLY when it is cleanly
+# quoted -- one quote character, no backslash and no other quote inside, closed on the same line -- and what follows
+# the closing quote is plainly the end of the value (end of line, a separator, a closing bracket, a comment). Every
+# other value -- unquoted, escaped, prefixed with an inner quote, unterminated -- is masked to the end of its logical
+# line. Over-masking the rest of a line is acceptable; leaving part of a value behind is not.
+_CLEAN_QUOTED = re.compile(r"(?:[bBrRuUfF]{1,2}|@)?([\"'])[^\"'\\\r\n]*\1")
+_SAFE_AFTER = re.compile(r"[ \t]*(?:$|\r|\n|[,;)\]}]|#|//|\\+[nrt])")
+
+
+def _value_end(text: str, a: int, b: int, claimed) -> int:
+    if _CLEAN_QUOTED.fullmatch(text, a, b) and _SAFE_AFTER.match(text, b):
+        return b
+    return _line_end(text, b, claimed)
+
+
 def _line_end(text: str, b: int, claimed) -> int:
     """The end of the logical line that position b is on: the next CR, LF or escaped `\\r` / `\\n` (at any escape
     depth). Stops short of a span another shape has already claimed."""
@@ -213,15 +228,15 @@ def sanitize_outbound(text: str, kinds: frozenset[str] | None = None) -> tuple[s
             a, b = (m.span(group) if group is not None else m.span())
             if a < 0 or b <= a or any(a < cb and ca < b for ca, cb, _ in claimed):
                 continue
-            if kind in _TO_EOL_KINDS and _quoted_value(text, a, b):
-                b = _line_end(text, b, claimed)
+            if kind in _TO_EOL_KINDS:
+                b = _value_end(text, a, b, claimed)
             claimed.append((a, b, repl(_Span(text[a:b]))))
     # rc9 (review 8, S1): the same shapes over an UNESCAPED VIEW of text that carries string escapes -- a JSONL log,
     # a prefixed log line. A view match is mapped back onto the original text, which is what gets masked.
     # rc11 (review 10, B2/B4): every escape (`\"`, `\\`, `\n`, ...) and every level up to egress_shapes.VIEW_DEPTH;
     # a view match that overlaps text already claimed is MERGED with it (the wider span wins) instead of skipped --
     # a PEM header claimed on the original text no longer leaves the key body the view found.
-    for vtext, vstarts, vends in egress_shapes.unescaped_views(text):
+    for vtext, vstarts, vends in egress_shapes.canonical_views(text):   # rc12: one normalisation
         for kind, pat, group, pred in _PATTERNS:
             if kinds is not None and kind not in kinds:
                 continue
@@ -232,7 +247,13 @@ def sanitize_outbound(text: str, kinds: frozenset[str] | None = None) -> tuple[s
                     continue
                 a, b = vstarts[va], vends[vb - 1]
                 if kind in _TO_EOL_KINDS:
-                    b = max(b, _line_end(text, b, []))
+                    # rc12: a value the view found WITHOUT decoding an escape inside it (a view that only
+                    # normalised line endings, or an escape elsewhere on the line) gets the same extent rule as
+                    # the original text; a value hidden behind an escape is masked to the end of its line.
+                    if "\\" not in text[a:b]:
+                        b = max(b, _value_end(text, a, b, []))
+                    else:
+                        b = max(b, _line_end(text, b, []))
                 over = [c for c in claimed if a < c[1] and c[0] < b]
                 if over:
                     ua, ub = min([a] + [c[0] for c in over]), max([b] + [c[1] for c in over])

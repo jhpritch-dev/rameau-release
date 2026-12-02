@@ -217,11 +217,14 @@ def test_punct_fuzz_value_is_masked_whole(form, p, a):
 @pytest.mark.parametrize("text", ["password: hunter2},", "f(password=s3cr3tPw)", "{password: hunter2, user: x}",
                                   "password=s3cr3tPw;"])
 def test_punct_trailing_punctuation_is_not_masked(text):
-    """Trailing punctuation still ends the value: the mask replaces the value and keeps the structure."""
+    """rc10: trailing punctuation still ends the value the HOLD reads. rc12 (the conservative mask): an UNQUOTED value
+    is masked from its start to the end of its line, so the trailing structure goes too -- one placeholder, nothing
+    of the value before it, and nothing after it."""
     out, mapping = egress_guard.sanitize_outbound(text, kinds=egress_guard._SECRET_KINDS)
     assert len(mapping) == 1, (text, out)
     orig = list(mapping.values())[0]
-    assert orig in ("hunter2", "s3cr3tPw"), (text, orig)
+    assert orig.startswith(("hunter2", "s3cr3tPw")), (text, orig)
+    assert out.endswith(list(mapping)[0]), (text, out)
 
 
 @pytest.mark.parametrize("pw", ["Pa@" + S, S + "@x", "a@b@" + S, "Xy7:" + S, "Xy7%40" + S, "Xy7#" + S, "Xy7?" + S])
