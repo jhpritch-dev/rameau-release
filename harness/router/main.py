@@ -183,6 +183,7 @@ def _air_gapped() -> bool:
 
 
 offline_guard.set_probe(_air_gapped)
+offline_guard.install_tracing_guard()   # rc11 (review 10, B5): LangSmith / LangChain tracing sends nothing offline
 
 
 def _cloud_tier(tier_value: str) -> bool:

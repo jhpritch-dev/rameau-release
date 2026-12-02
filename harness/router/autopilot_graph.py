@@ -23,6 +23,8 @@ try:
 except ModuleNotFoundError:
     from langgraph.checkpoint.memory import MemorySaver as SqliteSaver
 from langgraph.graph import END, START, StateGraph
+import offline_guard as _offline_guard
+_offline_guard.install_tracing_guard()   # rc11 (review 10, B5): no LangSmith trace upload when offline
 
 import airgap
 from backends.anthropic import anthropic_chat_completion

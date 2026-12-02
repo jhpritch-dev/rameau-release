@@ -9,6 +9,8 @@ import uuid
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
+import offline_guard as _offline_guard
+_offline_guard.install_tracing_guard()   # rc11 (review 10, B5): no LangSmith trace upload when offline
 
 from backends.anthropic import anthropic_chat_completion
 from backends.ollama import ollama_chat_completion
