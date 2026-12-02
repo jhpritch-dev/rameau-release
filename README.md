@@ -476,7 +476,7 @@ Read this first; the rest of the section depends on it.
      its cloud review (rc8); and the published source makes no web search or page fetch -- the enrichment
      search, `content_fetch`, `GET`/`POST /search`, `POST /fetch` (403 `OFFLINE_NO_OUTBOUND`) and the tool
      loop's `web_search` tool are all refused (rc8), and so are the GitHub webhook's PR fetch and comment and
-     the Langfuse trace export (rc9), and so is the tool loop's Home Assistant breach webhook (rc10; see
+     the Langfuse trace export (rc9), and so is the tool loop's Home Assistant breach webhook (rc10) and the LangSmith / LangChain trace upload (rc11; see
      "Outbound clients" below). Tests assert each of these, in both trees
      (`test_offline_modes_have_no_cloud_tier`, `test_image_offline_mode_has_no_cloud_tier`,
      `test_offline_two_pass_never_reaches_a_cloud_reviewer`, `test_offline_*_no_outbound`).
@@ -510,11 +510,12 @@ Read this first; the rest of the section depends on it.
 If you find a credential format the filter misses, see SECURITY.md ("Reporting a missed credential
 format").
 
-#### Outbound clients, and what an offline mode does with each (rc9, re-audited rc10)
+#### Outbound clients, and what an offline mode does with each (rc9, re-audited rc10 and rc11)
 
 An audit of every outbound client in both trees (`httpx`, `requests`, `urllib`, `aiohttp`, sockets, Langfuse,
-webhooks). There is no SMTP or Telegram client; the one notifier is the tool loop's Home Assistant breach webhook
-(rc10, below):
+webhooks) and, from rc11, of every installed SDK that can send telemetry on its own (tracing, error reporting,
+analytics). There is no SMTP or Telegram client; the one notifier is the tool loop's Home Assistant breach webhook
+(rc10, below). The image (`services/router`) installs no tracing, telemetry or error-reporting SDK at all:
 
 | client | where it goes | offline mode / air-gap |
 |---|---|---|
@@ -523,6 +524,9 @@ webhooks). There is no SMTP or Telegram client; the one notifier is the tool loo
 | `POST /webhook/github` -> `pr_review` diff fetch and comment | `api.github.com` | refused, 403 `OFFLINE_NO_OUTBOUND`, and the two helpers refuse too (rc9) |
 | Langfuse trace export (`langfuse_client.py`) | `LANGFUSE_HOST`, only when the three `LANGFUSE_*` variables are set | not sent (rc9) |
 | tool-loop breach alert (`igor_tool_loop._ha_notify_breach`) | `HA_WEBHOOK_URL`, only when it is set | not sent: the breach is logged locally only (rc10) |
+| LangSmith / LangChain tracing (`langsmith`, pulled in by `langgraph`; every `router_graph`, `subtask_graph` and `autopilot_graph` run) | `api.smith.langchain.com` (or `LANGSMITH_ENDPOINT`), only when `LANGSMITH_TRACING` / `LANGCHAIN_TRACING_V2` and an API key are in the environment -- the router never sets them, but a LangChain developer's shell often does. Each run's state, prompts included, would be uploaded | not sent (rc11): `offline_guard.install_tracing_guard()` answers "tracing off" to langsmith and langchain-core, sets those variables to `false` for as long as the router is offline (and restores them after), and makes the LangSmith client drop anything it tries to send |
+| `prometheus-client` (`/metrics`) | nowhere: an exporter that is scraped; it pushes nothing | nothing to stop |
+| the KB service (`harness/kb`, its own container -- not the router) | ChromaDB's anonymous telemetry (PostHog) is off in code (`anonymized_telemetry=False`, and `capture` is a no-op); OpenTelemetry is installed as a ChromaDB dependency and exports nothing unless an OTel endpoint is configured; the reranker (`sentence-transformers`) downloads its model from the Hugging Face Hub the first time it loads | the router's offline mode does not reach this container. For an offline deployment, pre-load the reranker model and set `HF_HUB_OFFLINE=1` and `HF_HUB_DISABLE_TELEMETRY=1` in its environment |
 | `langfuse_trace_reader.py` | `LANGFUSE_HOST` | an operator tool run by hand; it reads traces and sends no request text |
 | ollama backends, the Arbiter, the KB, embeddings, the NPU classifier, n8n, warm-up, `bifrost_delegate`, `bifrost_shell`; also (rc10 audit) the Anthropic shim's call back into the router (`anthropic_adapter.py`), the Anthropic-native passthrough to an ollama host (`anthropic_passthrough.py`), the decomposer's model eviction (`autopilot_graph.py`), the subtask embeddings, AIO sandbox and KB calls (`subtask_graph.py`), RAG embeddings (`rag_inject_chromadb.py`, `embed_similarity.py`), the KB ingest pipeline (`harness/kb/pipeline.py`) and the image's routing-cache embeddings (`routing_cache_wiring.py`) | hosts you configure for your own fleet | not an egress path: these are your machines. Point them at a public host and it is one -- the offline mode does not police addresses |
 | `harness/router/.github/scripts/ai_review.py` | GitHub / a model API | a CI script; it is not part of the router |
@@ -598,7 +602,8 @@ requests; they set their own headers.
 
 #### What the filter catches
 
-Each row has a test in `harness/router/tests/test_rc10_review9_fixes.py`, `test_rc9_review8_fixes.py`,
+Each row has a test in `harness/router/tests/test_rc11_review10_fixes.py`, `test_rc10_review9_fixes.py`,
+`test_rc9_review8_fixes.py`,
 `test_rc8_review7_fixes.py`, `test_rc7_review6_fixes.py`,
 `test_rc6_review5_fixes.py`,
 `test_rc5_review4_fixes.py`,
@@ -618,8 +623,13 @@ fortieth, a `Cookie:` header, is a pinned known miss). rc9 adds the eighth revie
 of 42 leaks, each in nine contexts -- plain, a code fence, tool-call arguments as a string and as an object, a
 tool result, a JSONL log line, an Anthropic `tool_result`, double-escaped JSON and CRLF -- 41 must hold, fail
 the image's leak check and never reach a cloud payload in clear, not even ten characters of them; the
-forty-second, a `Cookie:` header, is a pinned known miss. The image's own tests are
-`services/router/tests/test_rc*_image_fixes.py` (rc10: `test_rc10_image_fixes.py`).
+forty-second, a `Cookie:` header, is a pinned known miss. rc11 adds the tenth reviewer's
+(`tests/rc11_corpora.py`): 82 ordinary snippets, as content and as tool-call arguments, must not hold or change;
+of 82 leaks, each in thirteen contexts -- the nine above, a JSON object as a string, an OpenAI `tool` message, a
+log line with a JSON payload, and a file cut off right after the value, with LF and with CRLF -- every leak in a
+claimed format must hold, fail the image's leak check and never reach a cloud payload in clear, in every context;
+the others are pinned known misses or documented exclusions. The image's own tests are
+`services/router/tests/test_rc*_image_fixes.py` (rc11: `test_rc11_image_fixes.py`).
 
 **Text inside another string (rc8).** A tool call's `arguments` is a JSON *string*; text pasted into it,
 or into a log line or a JSON value, carries its line breaks as the two characters `\n` (and `\t`,
@@ -637,7 +647,7 @@ HTTP header such as `X-Api-Key:`, and a tab-indented pair all hold.
 | `KEYVALUE` | an assignment (`=`, `:` or `=>`) to a key that ENDS in a credential word, with a literal value of two characters or more: `password`, `DB_PASSWORD`, `DB_PASS`, `MYSQL_PWD`, `POSTGRES_PASSWORD:`, `passphrase`, `client_secret`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `"api-key": "..."`; camelCase keys (`clientSecret`, `accessToken`, `dbPassword`, `apiToken`, `openaiApiKey`); glued keys (`PGPASSWORD`, `apikey`); PHP/Ruby `'password' => '...'`; a long command-line flag with its value (`--password X`, `--token=X`, `--api-key "X"`); a JSON pair escaped inside another string (`{\"password\": \"...\"}`). Short values count: `password=admin`, `MYSQL_ROOT_PASSWORD=pw`, `password=1234`. Also (rc7): a pair inside a nested YAML map (docker-compose `environment:`, a Kubernetes Secret's `stringData:`/`data:`, list-form `- POSTGRES_PASSWORD=...`); a JSON object pair anywhere in a request -- tool-call arguments as an object, an Anthropic `tool_use` input or `tool_result`, a tool schema's `default`/`example`/`examples`/`const` under a credential-named property; Go `:=`; prefixed string literals (`b'...'`, `r"..."`, `f"..."` without a substitution, `@"..."`) and a method called on a literal (`"...".encode()`); a URL query parameter (`?api_key=...`, `&token=...`); a key starting with `_` (`.npmrc` `_authToken=`); a quoted `curl -H 'X-API-Key: ...'`; Dockerfile `ENV KEY value`; `curl -u user:pass`; a `.netrc` `password` after a `machine` line; Docker `config.json` `"auth"` (a base64 blob); XML `<password>...</password>`; PHP `define('DB_PASSWORD', '...')`; SQL `IDENTIFIED BY '...'` / `WITH PASSWORD '...'`; (rc8) an AWS secret behind its console label (`Secret access key: ...`); (rc9) the role forms `CREATE`/`ALTER ROLE`/`USER ... [WITH] [LOGIN] [ENCRYPTED] PASSWORD '...'` (also inside `psql -c "..."`) and MySQL `SET PASSWORD [FOR ...] = '...'`; (rc10) every row above with CRLF, CR or escaped line ends; an
 unquoted value with punctuation inside it (`DB_PASSWORD=Xy7;Qz9...`, also `, ) ] } ' "` and a backtick), held and
 masked whole -- trailing punctuation still ends a value (`password: hunter2},`); Azure `AccountKey=` /
-`SharedAccessKey=`; an XML value on its own line between the tags; a NUMBER in an object pair (`{"password": 84729163}`, at the same length floor as text) | `max_tokens=4096`, `max_token=4096`, `token_type: bearer`, `password_policy: ...`, `secret_name: ...`, `bypass=1`, prose (`password: my dog` -- with `:` and no quotes the value must be the whole rest of the line), form and schema words (`Password: required`, `secrets: inherit`), a short number for a non-password word (`token=42`), masked (`********`), placeholders (`password=password`, `changeme`, `your_password_here`), templates (`${X}`, `${ X }`, `${{ secrets.X }}`, `{{x}}`, `<your-token>`), references and code (`os.environ[...]`, `cfg.secret`, `useToken()`, `env::var(...)`, `API_KEY`, `password == x`, a member access such as `response.token` or `import.meta.env.X`, `await getToken()`, `new Token()`, a shell substitution `$(...)` or backticks (also inside double quotes), a placeholder behind a provider prefix (`sk-xxxxxxxx`), a concatenation `'Bearer ' + t`), SQL placeholders (`$1`, `:token`, `@token`), `${VAR:0:4}`, `pwd: /var/www`; short flags (`-p`); stand-ins (`REPLACE_ME`, `CHANGEME`, `YOUR_API_KEY_HERE`, `insert-your-key-here`); an f-string with a substitution (`f"Bearer {t}"`); `auth:` set to anything but a base64 blob (`auth: true`, `auth: basic`); (rc8) a type annotation after `:` -- a primitive type word or a CamelCase type name (`password: SecretStr`, `private_key: bytes`, `apiKey: ApiKey;`, `access_token: AccessToken`, `token: jwt`); (rc9) a constant named after itself (`SET_TOKEN = 'SET_TOKEN'`, `'auth/SET_TOKEN'`), `PASSWORD NULL`, `password_encryption = '...'` |
+`SharedAccessKey=`; an XML value on its own line between the tags; a NUMBER in an object pair (`{"password": 84729163}`, at the same length floor as text); (rc11) a quoted value with an escaped quote inside it (`DB_PASSWORD="Zq\"Lk8..."`), a value cut off before its closing quote or tag -- a truncated file read (`SECRET_KEY = 'Qyk4...`, `<password>...`, `define('DB_PASSWORD', '...`, `PASSWORD '...`), six characters or more -- a prefixed literal written inside escaped JSON (`@\"...\"`, `r\"...\"`), and JSON encoded twice | a value containing `EXAMPLE` (AWS's documented example keys -- the same exclusion as the `SECRET` row, applied to assignments too: `password = "...EXAMPLE..."` does not hold); (rc11) a variable as the value in an argument list or after a quoted key in a dict literal (`f(token=tok)`, `def f(token=None)`, `{'password': pw}`) and a generic call or type (`writable<string | null>(null)`); `max_tokens=4096`, `max_token=4096`, `token_type: bearer`, `password_policy: ...`, `secret_name: ...`, `bypass=1`, prose (`password: my dog` -- with `:` and no quotes the value must be the whole rest of the line), form and schema words (`Password: required`, `secrets: inherit`), a short number for a non-password word (`token=42`), masked (`********`), placeholders (`password=password`, `changeme`, `your_password_here`), templates (`${X}`, `${ X }`, `${{ secrets.X }}`, `{{x}}`, `<your-token>`), references and code (`os.environ[...]`, `cfg.secret`, `useToken()`, `env::var(...)`, `API_KEY`, `password == x`, a member access such as `response.token` or `import.meta.env.X`, `await getToken()`, `new Token()`, a shell substitution `$(...)` or backticks (also inside double quotes), a placeholder behind a provider prefix (`sk-xxxxxxxx`), a concatenation `'Bearer ' + t`), SQL placeholders (`$1`, `:token`, `@token`), `${VAR:0:4}`, `pwd: /var/www`; short flags (`-p`); stand-ins (`REPLACE_ME`, `CHANGEME`, `YOUR_API_KEY_HERE`, `insert-your-key-here`); an f-string with a substitution (`f"Bearer {t}"`); `auth:` set to anything but a base64 blob (`auth: true`, `auth: basic`); (rc8) a type annotation after `:` -- a primitive type word or a CamelCase type name (`password: SecretStr`, `private_key: bytes`, `apiKey: ApiKey;`, `access_token: AccessToken`, `token: jwt`); (rc9) a constant named after itself (`SET_TOKEN = 'SET_TOKEN'`, `'auth/SET_TOKEN'`), `PASSWORD NULL`, `password_encryption = '...'` |
 | `AUTHHEADER`, `BEARER` | `Authorization: Basic|Bearer|Token ...`, a bare `Bearer <token>`; (rc8) the header written as code or JSON: `{"Authorization": "Basic ..."}`, `{'Authorization': 'Token ...'}`, `headers["Authorization"] = "..."`, `req.Header.Set("Authorization", "...")`, a JS object, a JSON pair whose key is `authorization` or `proxy-authorization`, and `Proxy-Authorization:`; (rc9) the whole token, base64 `+`, `/` and `=` included, and a JSON-escaped `\/`; (rc10) a percent-encoded
 byte (`%2F`) and an inner `:` | code that builds the header (`f'Token {t}'`, `'Bearer ' + t`, `"Bearer "+tok`), a template (`Bearer ${TOKEN}`), a placeholder (`Basic <base64>`), prose (`bearer token/credential`) |
 | `PEM` | private key blocks: RSA, EC, OPENSSH, PKCS#8, encrypted, PGP; (rc8) a base64-encoded private key block (kubeconfig `client-key-data`, a Kubernetes `tls.key`); (rc9) a key with NO END line (a truncated file read, `head id_rsa`): the BEGIN line and every key-body line after it -- base64, a PEM header, blank -- joined by real or escaped (`\n`) line breaks | a base64 certificate (`certificate-authority-data`) -- it is public |
@@ -647,7 +657,7 @@ that contains `@`, masked to the last `@` before the host | a `${DB_PASSWORD}`-s
 | `PRIVIP`, `CGNAT`, `PRIVIP6` | RFC 1918, link-local `169.254/16`, CGNAT `100.64/10`, IPv6 unique-local with a host part -- also inside a tag (`<host>ADDR</host>`), in angle brackets (`<ADDR>`), after a shell redirect (`>ADDR`) or an underscore (`host_ADDR`) | a four-part version pinned with `==`/`>=`/`~=`, bounded by `<` or `>` against a package name (`pkg<ADDR`, where ADDR is a four-part number), or written with a leading `v`; a bare IPv6 prefix with no host part |
 | `INTERNALHOST` | hosts on private DNS suffixes: `*.internal`, `*.local`, `*.lan`, `*.corp`, `*.intranet`, `*.home.arpa` -- including in a URL, as an `ssh`/`curl` target and in prose, whatever the first label (`app` or `config` followed by a private suffix) | code: the suffix word used as a call or in an attribute chain (Python's thread-local helper, an object attribute), and a dotted name starting with a common code name (`self`, `app`, `config`, `ctx`, ...) when it is assigned, called, subscripted, or is the right-hand side of an assignment or a call argument |
 | `WINPATH`, `NIXPATH`, `UNCPATH` | `C:\Users\<name>\...` (either slash, any case, and with doubled backslashes as pasted from JSON or a Python string), `/home/<name>`, `/Users/<name>`, `\\host\share` (also doubled) | placeholder users: `user`, `username`, `you`, `me`, `Public`, `Shared`; the default account of a CI runner or a stock cloud image (`runner`, `ubuntu`, `ec2-user`, `vagrant`, `circleci`, `travis`) |
-| `EMAIL` | an e-mail address | reserved example domains (`example.com`/`.org`/`.net`, `.example`, `.test`, `.invalid`, `.localhost`), `@users.noreply.github.com`, `git@host:org/repo.git`, the user part of a URL (`ssh://git@host/org/repo`) |
+| `EMAIL` | an e-mail address | reserved example domains (`example.com`/`.org`/`.net`, `.example`, `.test`, `.invalid`, `.localhost`), `@users.noreply.github.com`, `git@host` / `hg@host` -- an SSH remote, not a person (`git@host:org/repo.git`, and from rc11 `ssh git@github.com`), the user part of a URL (`ssh://git@host/org/repo`) |
 | `TERM` | any word in `BIFROST_PRIVACY_TERMS` | |
 | `SCAN_ERROR` | a message the scanner cannot read, or nested deeper than it reads -- held ALWAYS: also with the
 leak check off, for an exempt source and with the filter off (the image from rc10) | |
@@ -655,10 +665,25 @@ leak check off, for an exempt source and with the filter off (the image from rc1
 **JSON escapes** (rc9): text that carries JSON string escapes but is not one JSON value -- a JSONL log, a log
 line with a prefix -- is also read through them (`\/` -> `/`, `\u0026` -> `&`, `\u003d` -> `=`, ...), so
 `pgsql:\/\/user:pw@...` and `?q=1\u0026api_key=...` are read as written; the mask maps what it finds back onto the
-escaped text. A credential mask never leaves part of the value behind: a key body after a PEM placeholder,
-or base64 glued to a BEARER placeholder, is refused by the leak check (rc9). From rc10 so is a KEYVALUE
-placeholder followed by punctuation and more value characters, a DBURL placeholder followed by a second
-`...@` before the host, and a BEARER placeholder followed by `:` or `%`.
+escaped text. From rc11 the view decodes every string escape (`\"`, `\'`, `\\`, `\n`, `\r`, `\t`, `\/` and
+`\uXXXX`) and is taken again over its own result, up to three levels, so a prefixed literal written inside JSON
+(`@\"...\"`, `r\"...\"`) and JSON encoded twice (a JSON string holding JSON text) are read as written.
+
+**The mask is best-effort, and it fails closed (rc11).** Like the filter, the mask recognises the shapes in the
+table below and nothing else. Within that, one rule does not depend on finding the exact end of a value: when a
+credential's value is quoted, escaped (`"...\"..."`), carries a string prefix (`@"..."`, `r"..."`), is cut off
+before its closing quote or tag, or was found only through an unescaped view of the text (escaped or
+double-escaped JSON), the mask replaces everything from the start of the value to the end of its logical line --
+the next CR, LF, or escaped `\r` / `\n`. The rest of that line is lost to the cloud model; the credential is not
+sent. And the leak check refuses a payload in which value text is still glued to a placeholder -- eight or more
+value characters directly after it, or after one quote, the sign that a mask stopped inside a value -- as it
+refuses a key body after a PEM placeholder or base64 after a BEARER placeholder (rc9), a KEYVALUE placeholder
+followed by punctuation and more value characters, a DBURL placeholder followed by a second `...@` before the
+host, and a BEARER placeholder followed by `:` or `%` (rc10). A provider token cut off by a truncation -- the text
+ends inside it, or the next line is a `[... truncated ...]` marker -- is held and masked from its prefix when what
+is left reads as key material (a digit, or both cases; `AKIA` / `ASIA` and Twilio `SK` by their charset), and an
+element cut off inside its closing tag (`<password>...</pa`) is read as unterminated (rc11). A credential the
+patterns do not recognise at all is neither held nor masked (see Known misses).
 
 **Known misses** (pinned by `test_known_misses_are_what_the_readme_says` and
 `test_rc5_known_misses`): a home-relative path (`~/notes/...`), a path under `/root/`, a Windows
@@ -675,7 +700,11 @@ pair of words (`password: CorrectHorse`), which reads as a type annotation; a cr
 content parts; and `.netrc`
 lines with no `machine` line before them (pinned by `test_rc7_known_misses`); (rc9) a credential in a CSV or
 markdown-table column, a YAML anchor value (`password: &pw ...`), `redis-cli -a <password>` and an htpasswd
-bcrypt line (pinned by `test_known_miss_pinned` and `test_rc9_unclaimed_rows_pinned`). Put such values in
+bcrypt line (pinned by `test_known_miss_pinned` and `test_rc9_unclaimed_rows_pinned`); (rc11) Terraform's
+`variable "db_password" { default = "..." }` (the key is `default`), `gh secret set NAME --body "..."`, a connection
+URL cut off before `@host` (`postgres://user:pw` with no host reads like `scheme://host:port`), and an unquoted
+value with a space in it after `:` (`password: two words` reads as prose) (pinned by
+`test_rc11_known_misses_pinned`). Put such values in
 `BIFROST_PRIVACY_TERMS` if they matter to you. **Known false positives**: an address on a domain
 the filter cannot tell from a real one (`foo@bar.baz`), a four-part version written without an
 operator or a `v`, container or cluster addresses (Docker's and Kubernetes' default ranges), which
@@ -686,8 +715,9 @@ The published source also MASKS the credential kinds (`SECRET`, `KEYVALUE` value
 tier -- the same definitions the hold uses (`egress_shapes.py`), in every string the hold reads:
 content of any shape, nested tool results, tool-call arguments as a string or an object, message
 `name`, and the tool definitions, and (rc7) JSON object pairs, whose value is replaced and key kept.
-Every shape is decided against the original text before anything is replaced. So the mask is never
-narrower than the hold, and the leak check refuses whatever recognised credential is left. That matters when a request is allowed out by `X-Bifrost-Egress: cloud`,
+Every shape is decided against the original text before anything is replaced. The mask reads the same
+shapes as the hold, carries a quoted, escaped or truncated value to the end of its line (rc11, above), and the
+leak check refuses a recognised credential the mask left -- all of it best-effort detection, not a guarantee. That matters when a request is allowed out by `X-Bifrost-Egress: cloud`,
 an exempt source, or `BIFROST_PRIVACY_FILTER=off`. The image has no mask: a credential holds the
 request instead (with the leak check on, even for an exempt source or with the filter off).
 

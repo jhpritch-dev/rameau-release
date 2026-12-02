@@ -68,6 +68,9 @@ other writes too (set the same token in the Arbiter's environment). `POST /webho
 
 - It does not phone home. There is no telemetry endpoint. Langfuse trace export runs only when you set
   `LANGFUSE_HOST` and its keys, and never in an offline mode or under the air gap (rc9). The tool loop's
-  breach alert posts to `HA_WEBHOOK_URL` only when you set it, and never offline (rc10).
+  breach alert posts to `HA_WEBHOOK_URL` only when you set it, and never offline (rc10). LangSmith /
+  LangChain tracing (`langsmith` comes in with `langgraph`) uploads graph runs, prompts included, only when your
+  environment sets `LANGSMITH_TRACING` / `LANGCHAIN_TRACING_V2` and an API key -- the router never does -- and
+  never in an offline mode or under the air gap (rc11). Unset those variables if you do not want traces sent.
 - It does not require an outbound network path in its offline deployment profile.
 - It does not store request or response content beyond what its configured logging states.

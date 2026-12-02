@@ -53,7 +53,8 @@ Published source (`harness/router/`) only:
    tested paths, whatever it contains; `/ap` and `/autopilot` in chat carry the request's hold (rc8). An
    offline mode or air-gap also means **no outbound web request on any path** (rc8): no web search
    enrichment, `content_fetch`, `/search`, `/fetch` or tool-loop `web_search`, no GitHub webhook PR fetch
-   or comment and no Langfuse trace export (rc9), no Home Assistant breach webhook (rc10), and the image's
+   or comment and no Langfuse trace export (rc9), no Home Assistant breach webhook (rc10), no LangSmith /
+   LangChain trace upload even when the operator's environment turns tracing on (rc11), and the image's
    TWO_PASS never runs its cloud review. The
    README lists every outbound client and what an offline mode does with it. `POST /mode` is memory-only; **`BIFROST_AIR_GAPPED=true` in the
    environment is the durable switch** and the recommended one. The Arbiter follower never moves the
@@ -63,7 +64,9 @@ Published source (`harness/router/`) only:
    `POST /webhook/github` requires `GITHUB_WEBHOOK_SECRET` (503 when unset, rc9). `POST /airgap` ON stays
    open by design -- the safe direction, latched until restart.
 2. **The privacy filter is best-effort pattern matching**, with a published table of what it catches and a
-   list of known misses. It cannot promise to recognise every credential format.
+   list of known misses. It cannot promise to recognise every credential format. The mask in the published
+   source is best-effort too, and fails closed: a quoted, escaped, prefixed or truncated value is masked to the
+   end of its line, and value text left glued to a placeholder is refused, not sent (rc11).
 3. **The leak check is a second detection layer, not a guarantee.**
 Use the directive or an offline mode for data that must never leave. Report a missed format as
 SECURITY.md describes.
@@ -198,9 +201,8 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models never receive `think: false`.
 
 ## Verification
 
-This is the tenth release candidate (rc10). Nine independent reviews ran against the earlier
-candidates (PR #26, and PR #27 eight times); every finding they raised is fixed or documented here, and
-PR #27's description maps each one to its fix and test. Each new behaviour has a control test that
+Every finding of the independent reviews of this release is fixed or documented here, and the pull
+request's description maps each one to its fix and test. Each new behaviour has a control test that
 must come out the other way. The matrix test drives every strategy × every way of addressing a
 tier (now including the A2A endpoint) × with and without tools × held private prompt and `local`
 directive, asserting that no cloud tier is ever dispatched, with a control leg proving the same rig
@@ -214,7 +216,10 @@ ordinary snippets (no hold, no mask change, no refusal) and 67 realistic leaks i
 claimed one held and never sent in clear). rc10 adds the ninth reviewer's: 74 ordinary snippets as content
 and as tool-call arguments, and 42 leaks in nine contexts each (CRLF and double-escaped JSON among them), 41
 of them claimed and never sent in clear, plus every KEYVALUE / YAML / INI / HTTP-header row tested with LF,
-CRLF and escaped CRLF line ends and a punctuation fuzz of unquoted values under every override. A payload nested deeper than the scanners read is refused, tested from depth 28 to 40 under
+CRLF and escaped CRLF line ends and a punctuation fuzz of unquoted values under every override. rc11 adds
+the tenth reviewer's: 82 ordinary snippets and 82 leaks in thirteen contexts each, including escaped and
+double-escaped JSON and a file cut off right after the value; every leak in a claimed format holds and is never
+sent in clear, each tested on the default path and under every documented override. A payload nested deeper than the scanners read is refused, tested from depth 28 to 40 under
 every override. A maintainer-only deny-list gate (`tools/scan_denylist.py`) runs in the pre-push hook
 and in CI.
 The test suite refuses any connection to a local or LAN service, so it cannot reach a real model
