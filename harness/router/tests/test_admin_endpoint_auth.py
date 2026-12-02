@@ -177,8 +177,14 @@ def test_a3_fleet_config_ops_or_admin_key_reads_it(client, keyed, rec, who):
 # A4 -- open mode is unchanged (these pass before AND after, on purpose)
 # ---------------------------------------------------------------------------
 
-def test_a4_open_mode_fleet_load_still_answers_without_a_key(client, open_mode, rec):
+def test_a4_open_mode_fleet_load_needs_the_control_token(client, open_mode, rec, monkeypatch):
+    # rc14 (N5): open mode no longer means an open /fleet/load. With no admin key configured the control token
+    # is required; with it, the load proceeds as before.
+    monkeypatch.setattr(main, "_CONTROL_TOKEN", "rc14-ctl-" + "x" * 20)
     r = client.post("/fleet/load", json=LOAD_BODY)
+    assert r.status_code == 401, r.text[:200]
+    _assert_no_side_effect(rec)
+    r = client.post("/fleet/load", json=LOAD_BODY, headers={"X-Bifrost-Control": "rc14-ctl-" + "x" * 20})
     assert r.status_code == 200, r.text[:200]
     assert r.json()["status"] == "loaded"
     assert len(rec.posts) == 1
@@ -194,8 +200,12 @@ def test_a4_admin_scope_with_no_admin_key_configured_passes_through(client, monk
     # passes through, so ops + inference keys alone leave /fleet/load open. See the PENDING's
     # open questions.
     monkeypatch.setattr(main, "_SCOPED_KEYS", {OPS_KEY: "ops", INFER_KEY: "inference"})
+    # rc14 (N5): the admin scope still passes through _validate_api_key, but /fleet/load then requires the
+    # control token -- with none configured it fails closed.
+    monkeypatch.setattr(main, "_CONTROL_TOKEN", "")
     r = client.post("/fleet/load", json=LOAD_BODY)
-    assert r.status_code == 200, r.text[:200]
+    assert r.status_code == 503, r.text[:200]
+    _assert_no_side_effect(rec)
 
 
 # ---------------------------------------------------------------------------

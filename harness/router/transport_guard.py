@@ -141,6 +141,29 @@ def _is_loopback(h: str) -> bool:
     return h in LOOPBACK_NAMES or h.endswith(".localhost")
 
 
+def _is_localhost_subdomain(h) -> bool:
+    """rc14 (N4): True for a `*.localhost` name (not `localhost` itself), case- and trailing-dot-insensitive."""
+    s = str(h).strip().strip("[]").lower().rstrip(".")
+    return s.endswith(".localhost")
+
+
+def _loopback_addrinfo(port, family=0, type=0, proto=0, flags=0):
+    """rc14 (N4): the getaddrinfo answer for a `*.localhost` name, built locally: ::1 when IPv6 is asked for,
+    127.0.0.1 otherwise. No resolver, hosts file or network is consulted."""
+    try:
+        port = int(port) if port is not None else 0
+    except (TypeError, ValueError):
+        port = 0
+    socktypes = [type] if type else [socket.SOCK_STREAM, socket.SOCK_DGRAM]
+    out = []
+    for st in socktypes:
+        if family == socket.AF_INET6:
+            out.append((socket.AF_INET6, st, proto, "", ("::1", port, 0, 0)))
+        else:
+            out.append((socket.AF_INET, st, proto, "", ("127.0.0.1", port)))
+    return out
+
+
 def denied(host, port) -> bool:
     """True when (host, port) is a deny-listed endpoint (refused offline even on loopback)."""
     if host is None or port is None:
@@ -345,6 +368,11 @@ def install() -> bool:
     def getaddrinfo(host, port, *a, **k):
         h = host.decode("ascii", "replace") if isinstance(host, bytes) else host
         check(h, port, "getaddrinfo")
+        if h is not None and active() and _is_localhost_subdomain(h):
+            # rc14 (review B, N4): RFC 6761 says *.localhost is loopback, but a resolver that does not follow it
+            # forwards the label upstream -- a DNS side channel. Offline, answer it locally: resolve the loopback
+            # literal instead, so the name never reaches the resolver and nothing it returns joins _allowed_ips.
+            return _loopback_addrinfo(port, *a, **k)
         res = _gai(host, port, *a, **k)
         if h is not None and active() and _norm_ip(str(h)) is None:
             # a configured NAME was allowed: the addresses it resolved to are allowed with it

@@ -5310,6 +5310,14 @@ async def fleet_load(request: Request):
     _auth_err = _validate_api_key(request, required_scope="admin")
     if _auth_err:
         return _auth_err
+    # rc14 (review B, N5): with no admin key configured, _validate_api_key passes every caller through, which left
+    # this endpoint -- it loads a model and REWRITES fleet_config.json -- open to anyone. Unless a configured admin
+    # key was just verified above, require the control token, exactly as the other control endpoints do (fail
+    # closed: 503 when no token is configured, 401 for a missing or wrong one).
+    if not any(v == "admin" for v in _SCOPED_KEYS.values()):
+        _denied = _require_control(request)
+        if _denied is not None:
+            return _denied
     # Pre-warm a model on a tier. Writes active_model back to fleet_config.json.
     import json as _json
     from config import _FLEET_CONFIG_PATH, _load_fleet_config
