@@ -71,6 +71,34 @@ import routing_cache
 import routing_cache_serve_path
 import routing_cache_wiring
 
+# rc12: offline (WORKSHOP_OFFLINE) means no outbound CONNECTION, enforced at the socket for every client
+# (transport_guard.py, byte-identical with the published source). Allowed while offline: loopback, every ollama tier's
+# base_url, the configured ollama / broadcaster hosts and the routing cache's embed endpoint.
+import transport_guard
+
+
+def _offline_allowed_hosts():
+    out = []
+    for backend in list(TIER_BACKENDS.values()):
+        if isinstance(backend, dict) and backend.get("type") == "ollama" and backend.get("base_url"):
+            out.append(backend["base_url"])
+    for name in ("ollama_base_url", "broadcaster_url"):
+        val = getattr(settings, name, None)
+        if val:
+            out.append(val)
+    try:
+        url = routing_cache_wiring.embed_url()
+        if url:
+            out.append(url)
+    except Exception:  # noqa: BLE001 -- no embed endpoint configured: nothing to allow
+        pass
+    return out
+
+
+transport_guard.set_active_probe(lambda: mode_is_offline(settings.current_mode))
+transport_guard.set_allow_provider(_offline_allowed_hosts)
+transport_guard.install()
+
 
 # ---------------------------------------------------------------------------
 # Logging

@@ -86,6 +86,7 @@ from classifier import (classify, classify_with_npu, ClassificationResult,
 from search_query import build_search_query, pick_search_category
 import content_fetch
 import offline_guard  # rc8 (review 7, B5): offline / air-gapped -> no outbound web request on any path
+import transport_guard  # rc12: offline / air-gapped -> no outbound connection, enforced at the socket
 from embed_similarity import embed_suggest  # npu-classifier-embed brief (2026-06-25): advisory second-signal
 from shadow_embed_guard import admit as _shadow_admit  # 2026-08-24: bound the advisory embed load on Hearth :11436
 # Phase B (2026-09-02): request-path serve for the routing cache. All policy lives in
@@ -184,6 +185,40 @@ def _air_gapped() -> bool:
 
 offline_guard.set_probe(_air_gapped)
 offline_guard.install_tracing_guard()   # rc11 (review 10, B5): LangSmith / LangChain tracing sends nothing offline
+
+# rc12: offline means no outbound CONNECTION, enforced at the socket (transport_guard.py) for every client, listed or
+# not. Allowed while offline: loopback, every LOCAL tier's base_url, and the fleet services this router is configured
+# to call. Deliberately NOT allowed: the search engine (SearXNG relays queries to the web) and trace exporters.
+_OFFLINE_SERVICE_SETTINGS = ("ollama_base_url", "bifrost_kb_url", "arbiter_url", "broadcaster_url", "mcp_gateway_url")
+_OFFLINE_SERVICE_ENDPOINTS = ("router", "ollama", "embed", "kb", "arbiter", "broadcaster")   # never "search"
+
+
+def _offline_allowed_hosts():
+    out = []
+    try:
+        for tier, backend in list(TIER_BACKENDS.items()):
+            tv = getattr(tier, "value", tier)
+            url = (backend or {}).get("base_url") if isinstance(backend, dict) else None
+            if url and not _cloud_tier(str(tv)):
+                out.append(url)
+    except Exception:  # noqa: BLE001 -- a config the guard cannot read allows nothing extra
+        pass
+    for name in _OFFLINE_SERVICE_SETTINGS:
+        val = getattr(settings, name, None)
+        if val:
+            out.append(val)
+    from shared.resolver import resolve as _resolve_endpoint
+    for name in _OFFLINE_SERVICE_ENDPOINTS:
+        try:
+            out.append(_resolve_endpoint(name))
+        except Exception:  # noqa: BLE001 -- unconfigured endpoint: nothing to allow
+            pass
+    return out
+
+
+transport_guard.set_active_probe(lambda: offline_guard.refusal() is not None)
+transport_guard.set_allow_provider(_offline_allowed_hosts)
+transport_guard.install()
 
 
 def _cloud_tier(tier_value: str) -> bool:
