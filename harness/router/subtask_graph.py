@@ -339,11 +339,21 @@ _EGRESS_HELD_LOCK = threading.Lock()
 def hold_graph_local(graph_id: str, reason: str) -> None:
     with _EGRESS_HELD_LOCK:
         _EGRESS_HELD_GRAPHS[graph_id] = reason
+    _offline_guard.tracing_blocked()     # rc13 (review A, F1): tracing off before the held graph runs
 
 
 def release_graph_hold(graph_id: str) -> None:
     with _EGRESS_HELD_LOCK:
         _EGRESS_HELD_GRAPHS.pop(graph_id, None)
+    _offline_guard.tracing_blocked()     # restores the operator's tracing env once nothing is held
+
+
+def _any_graph_held() -> bool:
+    with _EGRESS_HELD_LOCK:
+        return bool(_EGRESS_HELD_GRAPHS)
+
+
+_offline_guard.register_hold_probe(_any_graph_held)   # rc13 (review A, F1): a held run never traces
 
 
 def graph_hold(graph_id: str | None) -> str | None:
@@ -1964,7 +1974,7 @@ def execute_subtask_node(state: SubtaskState) -> dict:
 # rows at 1.0 FIRST, so chunks[:top_k] consumed every slot and no semantic chunk survived --
 # and the leg was then told to "answer using ONLY the information below" over boilerplate,
 # because a non-empty list also skips the NO-GROUNDING abstain branch below.
-# Semantics are copied from autoagent igor_tool_guards.gate_kb_chunks, which already solved
+# Semantics are copied from the orchestrator's igor_tool_guards.gate_kb_chunks, which already solved
 # this: decide relevance from SEMANTIC rows only, and order FACT rows LAST.
 # 0.59 is a COSINE floor, not a rerank score, and it applies ONLY when the service did not
 # rerank. `similarity` is round(1 - chroma_distance, 3) from pipeline.py:417, written BEFORE the

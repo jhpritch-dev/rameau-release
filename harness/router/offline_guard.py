@@ -89,11 +89,34 @@ def _sync_tracing_env(offline: bool) -> None:
         pass
 
 
+# rc13 (review A, guarantees F1): a HELD run must not trace either. X-Bifrost-Egress: local, or private material,
+# holds a graph run local (subtask_graph.hold_graph_local); the run's state carries the prompt, so while ANY run
+# is held, tracing is off process-wide -- the same three stops as offline. Over-blocking an unheld run that
+# overlaps a held one is the safe direction. A probe that raises counts as held (fail closed).
+_hold_probes: list = []
+
+
+def register_hold_probe(fn) -> None:
+    """Register a callable that returns True while some request or graph run is held local."""
+    if fn not in _hold_probes:
+        _hold_probes.append(fn)
+
+
+def held() -> bool:
+    for fn in list(_hold_probes):
+        try:
+            if fn():
+                return True
+        except Exception:  # noqa: BLE001 -- fail closed
+            return True
+    return False
+
+
 def tracing_blocked() -> bool:
-    """True when LangSmith / LangChain tracing must send nothing (offline mode or air-gap)."""
-    offline = refusal() is not None
-    _sync_tracing_env(offline)
-    return offline
+    """True when LangSmith / LangChain tracing must send nothing: offline mode, air-gap, or a held run in flight."""
+    blocked = refusal() is not None or held()
+    _sync_tracing_env(blocked)
+    return blocked
 
 
 def _drop_when_offline(fn, name):
