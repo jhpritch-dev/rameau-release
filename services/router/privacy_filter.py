@@ -300,6 +300,17 @@ def credential_kinds(messages, tools=None) -> list[str]:
         return ["SCAN_ERROR"]
 
 
+def leak_refusal(messages, tools=None) -> list[str]:
+    """rc10 (review 9, B4): the credential kinds a cloud send must be REFUSED for. SCAN_ERROR (a payload the
+    router cannot read, e.g. nested past the walk limit) is refused ALWAYS -- with the leak check off, for an
+    exempt source and with the filter off -- because an unread payload is not known to be clean. The other kinds
+    are refused only while the leak check is on (BIFROST_EGRESS_LEAK_ENFORCE, the default)."""
+    kinds = credential_kinds(messages, tools)
+    if "SCAN_ERROR" in kinds:
+        return ["SCAN_ERROR"]
+    return kinds if leak_enforce_enabled() else []
+
+
 def egress_decision(messages, source: str, egress_header: str | None, tools=None) -> str | None:
     """None = cloud tiers may stay in the cascade. Otherwise the hold reason:
       'directed:local'           the caller sent an X-Bifrost-Egress directive other than `cloud`

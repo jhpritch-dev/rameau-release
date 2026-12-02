@@ -67,6 +67,7 @@ other writes too (set the same token in the Arbiter's environment). `POST /webho
 ## What this project does not do
 
 - It does not phone home. There is no telemetry endpoint. Langfuse trace export runs only when you set
-  `LANGFUSE_HOST` and its keys, and never in an offline mode or under the air gap (rc9).
+  `LANGFUSE_HOST` and its keys, and never in an offline mode or under the air gap (rc9). The tool loop's
+  breach alert posts to `HA_WEBHOOK_URL` only when you set it, and never offline (rc10).
 - It does not require an outbound network path in its offline deployment profile.
 - It does not store request or response content beyond what its configured logging states.

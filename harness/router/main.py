@@ -214,9 +214,9 @@ def _leak_hold(messages, tools=None) -> str | None:
     """v1.1.0 (rc5, review 4): with BIFROST_EGRESS_LEAK_ENFORCE on (the default), a request whose cloud
     payload would still carry a credential AFTER the mask is held like private material, so it is decided
     before dispatch and answered with the hold's 503 -- not discovered at a cloud tier. Returns
-    "leak:<KINDS>" or None. dispatch_to_tier refuses the same payload again (egress_guard.gate_cloud_payload)."""
-    if not egress_guard.leak_enforce_enabled():
-        return None
+    "leak:<KINDS>" or None. dispatch_to_tier refuses the same payload again (egress_guard.gate_cloud_payload).
+    rc10 (review 9, B4): with the leak check OFF the gate still raises for an unreadable payload (SCAN_ERROR, nested
+    past the walk limit), so that is held too -- before rc10 it was found only at dispatch."""
     try:
         egress_guard.gate_cloud_payload(messages, tools)
     except egress_guard.EgressLeakRefused as e:

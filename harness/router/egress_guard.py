@@ -452,7 +452,8 @@ def outbound_leak_report(messages: list[dict], mapping: dict[str, str], tools=No
         # rc9 (review 8, B2/B3): credential text left GLUED to a placeholder (a key body after a PEM placeholder,
         # base64 after a BEARER one) is residue -- the leak check refuses it instead of reading it as clean.
         for rm in egress_shapes.MASK_REMNANT.finditer(text):
-            kind = "PEM" if "_PEM_" in rm.group(0) else "BEARER"
+            # rc10 (review 9, B2): KEYVALUE and DBURL remnants too; the kind is the placeholder's own.
+            kind = egress_shapes.REMNANT_KIND.match(rm.group(0)).group(1)
             if rm.group(0) not in seen:
                 seen.add(rm.group(0))
                 residual[kind] = residual.get(kind, 0) + 1

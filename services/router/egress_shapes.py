@@ -49,6 +49,7 @@ SECRET = re.compile(
     r"|npm_[A-Za-z0-9]{30,}"                             # npm access token (rc6)
     r"|ya29\.[A-Za-z0-9_\-]{20,}"                        # Google OAuth access token (rc6)
     r"|SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43,}"      # SendGrid (rc9, review 8, S4)
+    r"|SK[0-9a-f]{32}"                                   # Twilio API key SID (rc10, review 9)
     r")" + _TOKEN_END)
 
 # `Authorization: Basic|Bearer|Token <credential>` -- a pasted request header.
@@ -57,13 +58,17 @@ SECRET = re.compile(
 #   req.Header.Set("Authorization", "Basic ...")  { 'Authorization': 'Basic ...' }  (and Proxy-Authorization)
 AUTHHEADER = re.compile(r"(?i)(?:" + _ESC_BEFORE + r"|(?<![A-Za-z0-9_]))(?:proxy-)?authorization"
                         r"\\?[\"']?\]?[ \t]*(?:=>|[:=,])[ \t]*\\?[\"']?(?:basic|bearer|token)[ \t]+"
-                        r"(?P<cred>(?!__BIFROST_)(?:[A-Za-z0-9._~+/=\-]|\\/){8,})")
+                        r"(?P<cred>(?!__BIFROST_)(?:[A-Za-z0-9._~+/=\-]|\\/|%[0-9A-Fa-f]{2}"
+                        r"|:(?=[A-Za-z0-9])){8,})")
 _AUTH_VALUE = re.compile(r"(?i)^(?:basic|bearer|token)[ \t]+(?P<cred>[A-Za-z0-9._~+/=\-]{8,})$")
 # A bare `Bearer <token>` (no header name), as the router has always masked it.
 # rc9 (review 8, B3): the token charset is base64's too -- `+`, `/`, `=` -- and a JSON-escaped `\/`. Before rc9
 # it stopped at the first `/` or `+`, so `Bearer AbCd.../QrSt...+45==` was masked up to the `/` and the rest
 # went out in clear. The AUTHHEADER credential above takes `\/` for the same reason.
-BEARER = re.compile(r"(?i)\bbearer\s+(?!__BIFROST_)(?:[A-Za-z0-9._~+/=\-]|\\/){16,}")
+# rc10 (review 9): a percent-encoded byte (`%2F`) and an inner `:` are part of the token too -- the mask used to
+# stop at either and send the rest in clear.
+BEARER = re.compile(r"(?i)\bbearer\s+(?!__BIFROST_)(?:[A-Za-z0-9._~+/=\-]|\\/|%[0-9A-Fa-f]{2}"
+                    r"|:(?=[A-Za-z0-9])){16,}")
 
 
 def bearer_is_credential(m: re.Match) -> bool:
@@ -87,8 +92,15 @@ PEM = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
 # rc9 (review 8, B2/B3): what a mask left GLUED to its placeholder is still a credential -- a key body after a
 # PEM placeholder, or base64 after a BEARER / AUTHHEADER placeholder. The leak check reads these as residue
 # (egress_guard.outbound_leak_report), so a narrower mask is refused rather than sent.
-MASK_REMNANT = re.compile(r"__BIFROST_(?:BEARER|AUTHHEADER)_\d+__(?:\\?/|[+=])"
-                          r"|__BIFROST_PEM_\d+__" + _PEM_NL + r"[ \t]*[A-Za-z0-9+/]{16,}")
+# rc10 (review 9, B2): the same for a KEYVALUE placeholder followed, with no space, by punctuation and a further run
+# of value characters that is not itself a key (`__BIFROST_KEYVALUE_1__;Qz9vN2pLk9Rt4WmB`), and for a DBURL placeholder
+# followed by `@` and a second `...@` in the same authority (`:__BIFROST_DBURL_1__@Zq7v...@db.acme.io`).
+MASK_REMNANT = re.compile(r"__BIFROST_(?:BEARER|AUTHHEADER)_\d+__(?:\\?/|[+=:%])"
+                          r"|__BIFROST_PEM_\d+__" + _PEM_NL + r"[ \t]*[A-Za-z0-9+/]{16,}"
+                          r"|__BIFROST_KEYVALUE_\d+__[,;)\]}'\"`][A-Za-z0-9+/!#$%^&*_.~\-]{8,}"
+                          r"(?![=:(A-Za-z0-9+/!#$%^&*_.~\-])"
+                          r"|__BIFROST_DBURL_\d+__@[^\s/\"'<>@]+@")
+REMNANT_KIND = re.compile(r"__BIFROST_([A-Z]+)_\d+__")
 # rc8 (review 7, S4): a Slack incoming-webhook URL -- the path IS the credential.
 SLACKHOOK = re.compile(r"https?://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/\-]{20,}")
 # rc8 (review 7, S4): a base64-encoded PEM private key (kubeconfig client-key-data, a k8s Secret's tls.key,
@@ -109,7 +121,10 @@ def b64pem_is_credential(m: re.Match) -> bool:
 
 
 # A connection URL whose user-info carries a password (postgres, mysql, redis, ...).
-DBURL = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{1,20}://[^\s:/@\"'<>]*:(?P<pw>[^\s@/\"'<>]+)@[^\s/\"'<>]+")
+# rc10 (review 9, B2): a password may itself contain `@`. The password runs to the LAST `@` of the authority;
+# before rc10 it stopped at the first, and the part after it went out in clear with the host.
+DBURL = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]{1,20}://[^\s:/@\"'<>]*:"
+                   r"(?P<pw>(?:[^\s@/\"'<>]|@(?=[^\s/\"'<>]*@))+)@[^\s/\"'<>@]+")
 # JSON Web Token by shape: three base64url segments, the first opening "eyJ".
 JWT = re.compile(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
                  r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])")
@@ -134,7 +149,11 @@ KEYVALUE = re.compile(
     r"\\?[\"']?[ \t]*(?P<sep>=>|:=|[:=])(?!//)[ \t]*"
     r"(?P<val>(?:[bBrRuUfF]{1,2}|@)(?:\"[^\"\r\n]*\"|'[^'\r\n]*')"
     r"|\\\"[^\"\r\n]*?\\\"|\"[^\"\r\n]*\"|'[^'\r\n]*'|\$\{\{[^}\r\n]*\}\}|\$\{[^}\r\n]*\}|\{\{[^}\r\n]*\}\}"
-    r"|\{[^{}\s]*\}|(?:[^\s\"',;)\]}\\]|\\(?![nrt\"']))+)")
+    r"|\{[^{}\s]*\}|(?:[^\s\"',;)\]}\\]|\\(?![nrt\"']))+"
+    # rc10 (review 9, B2): an UNQUOTED value keeps going through `; , ) ] } ' " \`` when more value characters follow
+    # with no space (`DB_PASSWORD=Xy7;Qz9vN2pLk9Rt4WmB`). Trailing punctuation still ends it (`password: hunter2},`).
+    # The hold and the mask read this one group, so the span the mask replaces is the span the hold decided on.
+    r"(?:[,;)\]}'\"`]+(?:[^\s\"',;)\]}\\`]|\\(?![nrt\"']))+)*)")
 # A command-line flag: `mysql --password X`, `--token=X`, `--api-key "X"`. Never a short flag (-p is too
 # ambiguous to read as a credential).
 CLIFLAG = re.compile(
@@ -224,8 +243,11 @@ _KV_EXPR_AFTER = re.compile(r"^\s*(?:\(|\[|\.[A-Za-z_$]|\+|\?\.|\?\?)")
 _KV_IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]*$")
 # After a `key: value` with an unquoted value, what may follow on the same line for the value to be the
 # WHOLE value (YAML, a header, a JSON-ish object) rather than the first word of prose ("password: my dog").
-_KV_LINE_END = re.compile(r"^[ \t]*(?:$|[,;}\])\"'`]|#|//|\\[nrt])")   # rc7: a closing quote; rc8: an escape
-_REST_CUT = re.compile(r"\n|\\[nr]")
+_KV_LINE_END = re.compile(r"^[ \t]*(?:$|\r|[,;}\])\"'`]|#|//|\\[nrt])")   # rc7: a closing quote; rc8: an escape
+# rc10 (review 9, B1): a line ends at LF, CRLF, a bare CR, or their escapes (`\n`, `\r`, `\r\n`). Before rc10 the rest
+# of a CRLF line was "\r", which is not `$`, so every unquoted `key: value` in a Windows-saved file (compose, k8s,
+# nested YAML, INI `password:`, an HTTP header) was read as prose and not held.
+_REST_CUT = re.compile(r"\r\n?|\n|\\[nr]")
 # rc8 (review 7, S5): a TYPE ANNOTATION is not a value -- `password: SecretStr`, `apiKey: ApiKey;`,
 # `access_token: AccessToken`, `private_key: bytes`, `token: jwt`. Read only after `:` with no quotes: a
 # CamelCase name of two or more words without digits, or a primitive type word. Known miss, documented: an
@@ -345,6 +367,16 @@ def awslabel_is_credential(m: re.Match) -> bool:
     return _literal_is_credential("secret_access_key", m.group("val"), '"')
 
 
+# rc10 (review 9): an Azure connection string's key -- `AccountKey=<base64>` (storage), `SharedAccessKey=<base64>`
+# (Service Bus / Event Hubs). The key names are not credential words on their own (`account` + `key`).
+AZUREKEY = re.compile(r"(?i)(?<![A-Za-z0-9])(?:AccountKey|SharedAccessKey)[ \t]*=[ \t]*"
+                      r"(?P<val>[A-Za-z0-9+/]{20,}={0,2})(?![A-Za-z0-9+/=])")
+
+
+def azurekey_is_credential(m: re.Match) -> bool:
+    return _literal_is_credential("account_key", m.group("val"), '"')
+
+
 # A URL query parameter: ...?api_key=VALUE&..., &token=VALUE (with or without a scheme in front).
 QUERYKEY = re.compile(r"[?&](?P<key>_*[A-Za-z][A-Za-z0-9_.\-]*)=(?P<val>[^&#\s\"'<>]+)")
 
@@ -355,7 +387,7 @@ def querykey_is_credential(m: re.Match) -> bool:
 
 # A Dockerfile `ENV KEY value` (the space form; `ENV KEY=value` is a KEYVALUE).
 DOCKERENV = re.compile(r"(?im)(?:^|" + _ESC_BEFORE + r")[ \t]*ENV[ \t]+(?P<key>[A-Za-z_][A-Za-z0-9_]*)[ \t]+"
-                       r"(?P<val>[^\s=\\](?:[^\r\n\\]|\\(?![nrt]))*?)[ \t]*(?=$|" + _ESC_AHEAD + r")")
+                       r"(?P<val>[^\s=\\](?:[^\r\n\\]|\\(?![nrt]))*?)[ \t]*(?=\r?$|\r|" + _ESC_AHEAD + r")")  # rc10: CRLF
 
 
 def dockerenv_is_credential(m: re.Match) -> bool:
@@ -373,7 +405,8 @@ def curluser_is_credential(m: re.Match) -> bool:
 
 
 # .netrc: `machine HOST login USER password PW`, on one line or several. Only when `machine` is present.
-NETRC = re.compile(r"(?i)(?<![\w\-])password[ \t]+(?P<val>[^\s]+)")
+# rc10 (review 9, B1): also after an escaped line break (`...\r\npassword PW`), and the value stops at one.
+NETRC = re.compile(r"(?i)(?:" + _ESC_BEFORE + r"|(?<![\w\-]))password[ \t]+(?P<val>(?:[^\s\\]|\\(?![nrt]))+)")
 
 
 def netrc_is_credential(m: re.Match) -> bool:
@@ -383,7 +416,10 @@ def netrc_is_credential(m: re.Match) -> bool:
 
 
 # XML: <password>VALUE</password>, <db:apiKey>VALUE</db:apiKey> (Maven settings.xml, app configs).
-XMLCRED = re.compile(r"<(?P<tag>(?:[A-Za-z][\w.\-]*:)?(?P<key>[A-Za-z_][\w.\-]*))>(?P<val>[^<\r\n]{2,})</(?P=tag)>")
+# rc10 (review 9): the value may sit on its own line between the tags (`<password>\r\n  VALUE\r\n</password>`).
+_XML_NL = r"[ \t]*(?:\r?\n|\r|\\r\\n|\\n)?[ \t]*"
+XMLCRED = re.compile(r"<(?P<tag>(?:[A-Za-z][\w.\-]*:)?(?P<key>[A-Za-z_][\w.\-]*))>" + _XML_NL +
+                     r"(?P<val>[^<\s][^<\r\n]*?[^<\s\\]|[^<\s\\]{2})" + _XML_NL + r"</(?P=tag)>")
 
 
 def xmlcred_is_credential(m: re.Match) -> bool:
@@ -457,7 +493,7 @@ _HEX_DIGEST_LABEL = re.compile(r"(?i)(?:sha\d*|md5|digest|checksum|hash|blake2[b
 
 def hex_is_credential(m: re.Match) -> bool:
     s = m.string
-    line_start = s.rfind("\n", 0, m.start()) + 1
+    line_start = max(s.rfind("\n", 0, m.start()), s.rfind("\r", 0, m.start())) + 1   # rc10: CR too
     before = s[max(line_start, m.start() - 64):m.start()]
     if _HEX_DIGEST_LABEL.search(before):
         return False          # sha256:..., md5 ..., checksum=...
@@ -579,6 +615,7 @@ CREDENTIAL_SHAPES: list[tuple[str, re.Pattern, str | None, object]] = [
     ("JWT", JWT, None, None),
     ("KEYVALUE", PASSPHRASE, "val", passphrase_is_credential),
     ("KEYVALUE", AWSLABEL, "val", awslabel_is_credential),  # rc8: `Secret access key: ...`
+    ("KEYVALUE", AZUREKEY, "val", azurekey_is_credential),  # rc10: Azure AccountKey= / SharedAccessKey=
     ("KEYVALUE", QUERYKEY, "val", querykey_is_credential),
     ("KEYVALUE", KEYVALUE, "val", keyvalue_is_credential),
     ("KEYVALUE", CLIFLAG, "val", cliflag_is_credential),

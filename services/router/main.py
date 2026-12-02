@@ -252,8 +252,10 @@ async def dispatch_to_tier(
 
     # The last word before a cloud send (v1.1.0): with the leak check on (the default), a payload that
     # still carries a credential is refused here even if a path above forgot to hold it.
-    if is_cloud_tier(tier) and privacy_filter.leak_enforce_enabled():
-        _creds = privacy_filter.credential_kinds(messages)
+    # rc10 (review 9, B4): an UNREADABLE payload (SCAN_ERROR, e.g. nested past the walk limit) is refused here
+    # whatever the leak check's setting; other credentials only while it is on.
+    if is_cloud_tier(tier):
+        _creds = privacy_filter.leak_refusal(messages)
         if _creds:
             raise EgressLeakRefused(_creds)
 
@@ -440,8 +442,10 @@ async def chat_completions(request: Request):
     # outbound mask, so a CREDENTIAL in the payload is held even when the filter would let the request
     # out -- an exempt source, or BIFROST_PRIVACY_FILTER=off. Exemptions cover private context (paths,
     # addresses, terms), never a key.
-    if not egress_hold and privacy_filter.leak_enforce_enabled():
-        _creds = privacy_filter.credential_kinds(messages)
+    # rc10 (review 9, B4): a payload the router cannot read (SCAN_ERROR) is held ALWAYS -- with the leak check
+    # off (BIFROST_EGRESS_LEAK_ENFORCE=0), for an exempt source and with the filter off.
+    if not egress_hold:
+        _creds = privacy_filter.leak_refusal(messages)
         if _creds:
             egress_hold = "leak:" + ",".join(_creds)
     if egress_hold:

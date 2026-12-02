@@ -332,6 +332,17 @@ def _ha_notify_breach(tool: str, request_id: str) -> None:
     url = os.environ.get("HA_WEBHOOK_URL")
     if not url:
         return
+    # rc10 (review 9, B3): an offline mode / air-gap means NO outbound request -- the webhook is one (it can point
+    # anywhere). Skip it and keep the alert local: the log.critical above is the record.
+    try:
+        import offline_guard as _og
+        _offline = _og.refusal()
+    except Exception:  # noqa: BLE001 -- cannot tell -> treat as offline: fail closed
+        _offline = "offline state unknown"
+    if _offline:
+        log.warning(f"ha-notify webhook skipped: {_offline} (rc10: no outbound request offline); "
+                    f"breach logged locally only")
+        return
     try:
         httpx.post(
             url,

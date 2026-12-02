@@ -29,7 +29,7 @@ and one of them moves COMPLEX traffic to a paid tier.
    default. In the image this covers exempt sources and `BIFROST_PRIVACY_FILTER=off` too; in the
    published source recognised credentials are masked and anything recognised that is left is
    refused. It is detection, not a guarantee (see "What is guaranteed" below). `BIFROST_EGRESS_LEAK_ENFORCE=0` logs instead (a payload
-   nested too deep to read is refused whatever the setting). Credential detection reads values, not
+   nested too deep to read is refused whatever the setting -- in the image too from rc10). Credential detection reads values, not
    code: `await getToken()`, `response.token`, `${{ secrets.X }}`, `$(openssl rand ...)` and bare
    checksums do not count -- a 114-snippet corpus of ordinary developer text must pass untouched.
 
@@ -53,7 +53,8 @@ Published source (`harness/router/`) only:
    tested paths, whatever it contains; `/ap` and `/autopilot` in chat carry the request's hold (rc8). An
    offline mode or air-gap also means **no outbound web request on any path** (rc8): no web search
    enrichment, `content_fetch`, `/search`, `/fetch` or tool-loop `web_search`, no GitHub webhook PR fetch
-   or comment and no Langfuse trace export (rc9), and the image's TWO_PASS never runs its cloud review. The
+   or comment and no Langfuse trace export (rc9), no Home Assistant breach webhook (rc10), and the image's
+   TWO_PASS never runs its cloud review. The
    README lists every outbound client and what an offline mode does with it. `POST /mode` is memory-only; **`BIFROST_AIR_GAPPED=true` in the
    environment is the durable switch** and the recommended one. The Arbiter follower never moves the
    published source out of an offline mode, whoever set it (rc9). `POST /mode`, `POST /strategy` and
@@ -197,8 +198,8 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models never receive `think: false`.
 
 ## Verification
 
-This is the ninth release candidate (rc9). Eight independent reviews ran against the earlier
-candidates (PR #26, and PR #27 seven times); every finding they raised is fixed or documented here, and
+This is the tenth release candidate (rc10). Nine independent reviews ran against the earlier
+candidates (PR #26, and PR #27 eight times); every finding they raised is fixed or documented here, and
 PR #27's description maps each one to its fix and test. Each new behaviour has a control test that
 must come out the other way. The matrix test drives every strategy × every way of addressing a
 tier (now including the A2A endpoint) × with and without tools × held private prompt and `local`
@@ -210,7 +211,10 @@ written by the sixth reviewer, must pass with no hold and no mask change -- and 
 (rc6's 21 and the reviewer's 26 realistic leaks, including docker-compose and Kubernetes YAML and
 object-form tool calls) that must all hold and be fully masked. rc9 adds the eighth reviewer's corpora: 79
 ordinary snippets (no hold, no mask change, no refusal) and 67 realistic leaks in six contexts each (every
-claimed one held and never sent in clear). A payload nested deeper than the scanners read is refused, tested from depth 28 to 40 under
+claimed one held and never sent in clear). rc10 adds the ninth reviewer's: 74 ordinary snippets as content
+and as tool-call arguments, and 42 leaks in nine contexts each (CRLF and double-escaped JSON among them), 41
+of them claimed and never sent in clear, plus every KEYVALUE / YAML / INI / HTTP-header row tested with LF,
+CRLF and escaped CRLF line ends and a punctuation fuzz of unquoted values under every override. A payload nested deeper than the scanners read is refused, tested from depth 28 to 40 under
 every override. A maintainer-only deny-list gate (`tools/scan_denylist.py`) runs in the pre-push hook
 and in CI.
 The test suite refuses any connection to a local or LAN service, so it cannot reach a real model

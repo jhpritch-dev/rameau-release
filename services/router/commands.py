@@ -252,7 +252,7 @@ async def cmd_review(
 # Command: /bifrost
 # ---------------------------------------------------------------------------
 
-async def cmd_bifrost(args: list[str], settings: Any) -> str:
+async def cmd_bifrost(args: list[str], settings: Any, control_ok: bool = False) -> str:
     if not args:
         profile = settings.bifrost_profile
         details = PROFILE_DETAILS.get(profile, {"models": "Unknown", "vram": "?"})
@@ -272,6 +272,12 @@ async def cmd_bifrost(args: list[str], settings: Any) -> str:
     if arg not in profile_map:
         return "Invalid argument. Use `/bifrost [light|dual|heavy]`."
 
+    if not control_ok:
+        # rc10 (review 9): a profile switch writes process-wide settings for every caller -- the same control
+        # token as /review on|off and POST /mode. Showing the profile (`/bifrost`) stays open.
+        return ("## 🔧 Bifrost Profile: unchanged\n\n"
+                "Switching the profile needs the router's control token: send the "
+                "`X-Bifrost-Control` header (BIFROST_CONTROL_TOKEN). `/bifrost` with no argument shows it.")
     new_profile = profile_map[arg]
     old_profile = settings.bifrost_profile
     settings.bifrost_profile = new_profile
@@ -498,7 +504,7 @@ async def handle_command(
     elif command == "review":
         return await cmd_review(args, settings, metrics, control_ok=control_ok)
     elif command == "bifrost":
-        return await cmd_bifrost(args, settings)
+        return await cmd_bifrost(args, settings, control_ok=control_ok)
     elif command == "mode":
         return await cmd_mode(http_client)
     elif command == "cost":
