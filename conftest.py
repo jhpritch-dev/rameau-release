@@ -103,6 +103,17 @@ _NEEDS_FASTMCP = (
     "test_tool_loop_delegate_mode_arg.py",
 )
 
+
+
+def pytest_configure(config):
+    # v1.1.0-rc12 (design 3.1): the whole suite is run once with the transport guard forced offline and recording
+    # (see harness/router/transport_guard.py). A test that resolves or connects to a non-local name ON PURPOSE --
+    # a planted positive control, an online control, a numeric getaddrinfo of a public literal behind a mocked
+    # client -- carries this marker with its reason, and that run's classification accepts only marked tests.
+    config.addinivalue_line("markers", "outbound_exempt(reason): the test resolves or connects to a non-local name "
+                                       "on purpose; see conftest.py")
+
+
 if importlib.util.find_spec("fastmcp") is None:
     collect_ignore = [
         os.path.join(ROOT, "harness", "router", "tests", _n) for _n in _NEEDS_FASTMCP

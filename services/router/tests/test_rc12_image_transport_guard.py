@@ -7,7 +7,12 @@ image is in WORKSHOP_OFFLINE, and the same planted call is NOT refused by the gu
 reserved `.invalid` name in the resolver instead -- no test reaches the network). The configured ollama host is
 allowed offline. The mode is read on every connection, so a change takes effect at once.
 """
+import pytest
+
 from test_v11_image_ports import PRELUDE, _run  # noqa: F401  (PRELUDE is used by _run)
+
+pytestmark = pytest.mark.outbound_exempt(
+    "rc12: the image subprocess plants calls (the positive controls) and online controls to .invalid names")
 
 _SNIPPET = r'''
 import socket, urllib.request, httpx

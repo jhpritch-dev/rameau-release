@@ -1,1 +1,1 @@
-PASSED harness/router/tests/reviewer_probes/r1_zz_review_probe2.py::test_gemini_in_harness
+PASSED r1_zz_review_probe2.py::test_gemini_in_harness

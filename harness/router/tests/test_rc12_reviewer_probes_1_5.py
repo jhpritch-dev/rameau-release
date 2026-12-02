@@ -117,6 +117,8 @@ def run_pytest_probe(probe, root):
     rows = sorted(line.strip() for line in r.stdout.splitlines()
                   if re.match(r"(PASSED|FAILED|ERROR|XFAIL|XPASS|SKIPPED) ", line.strip()))
     rows = [re.sub(r" - .*$", "", x) for x in rows]          # drop the failure message (it carries values)
+    rows = sorted(re.sub(r"^(\w+) \S*?([^/\\:]*\.py)?::", lambda m: "%s %s::" % (m.group(1), probe), x)
+                  for x in rows)                              # the node id's path depends on the rootdir
     return normalise("\n".join(rows) or ("NO RESULTS; exit=%d\n%s" % (r.returncode, r.stdout[-2000:])), root)
 
 

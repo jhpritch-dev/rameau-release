@@ -333,6 +333,7 @@ def test_offline_enrichment_no_outbound(rig, monkeypatch, mode):
     assert rig["search"] == [], mode
 
 
+@pytest.mark.outbound_exempt("rc12: the online control resolves a reserved .invalid search host (NXDOMAIN)")
 def test_online_enrichment_control_searches(rig, monkeypatch):
     """Control: online, the same request does search -- so the offline test can fail."""
     monkeypatch.setattr(main.settings, "search_enrichment_enabled", True, raising=False)

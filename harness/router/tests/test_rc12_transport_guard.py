@@ -21,6 +21,9 @@ import urllib.request
 import httpx
 import pytest
 
+pytestmark = pytest.mark.outbound_exempt(
+    "rc12: planted calls (the positive controls) to TEST-NET / example.com and online controls to .invalid names")
+
 import transport_guard as tg
 
 HERE = os.path.dirname(os.path.abspath(__file__))

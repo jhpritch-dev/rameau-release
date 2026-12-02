@@ -1,4 +1,4 @@
-PASSED harness/router/tests/reviewer_probes/r2_zz_review_probes.py::test_P1_direct_local_override_tools_private[hdrs0]
-PASSED harness/router/tests/reviewer_probes/r2_zz_review_probes.py::test_P1_direct_local_override_tools_private[hdrs1]
-PASSED harness/router/tests/reviewer_probes/r2_zz_review_probes.py::test_P1b_model_alias_local_tools_private
-PASSED harness/router/tests/reviewer_probes/r2_zz_review_probes.py::test_P3_two_pass_private_reviewed_in_cloud
+PASSED r2_zz_review_probes.py::test_P1_direct_local_override_tools_private[hdrs0]
+PASSED r2_zz_review_probes.py::test_P1_direct_local_override_tools_private[hdrs1]
+PASSED r2_zz_review_probes.py::test_P1b_model_alias_local_tools_private
+PASSED r2_zz_review_probes.py::test_P3_two_pass_private_reviewed_in_cloud
