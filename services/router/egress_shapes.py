@@ -106,7 +106,9 @@ def bearer_is_credential(m: re.Match) -> bool:
 _PEM_NL = r"(?:\r?\n|\\r\\n|\\n)"
 PEM = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
                  r"(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
-                 r"|(?:" + _PEM_NL + r"[ \t]*(?:[A-Z][A-Za-z\-]*:[^\r\n\\]*|[A-Za-z0-9+/=]+)?)*)")
+                 r"|(?:[ \t]*" + _PEM_NL + r"[ \t]*(?:[A-Z][A-Za-z\-]*:[^\r\n\\]*|[A-Za-z0-9+/=]+)?)*)")
+# rc13 (review A, detection B3): a body line may carry trailing blanks before its line break (above), and the
+# residue rule below allows blanks between a PEM placeholder and the line break.
 # rc9 (review 8, B2/B3): what a mask left GLUED to its placeholder is still a credential -- a key body after a
 # PEM placeholder, or base64 after a BEARER / AUTHHEADER placeholder. The leak check reads these as residue
 # (egress_guard.outbound_leak_report), so a narrower mask is refused rather than sent.
@@ -114,7 +116,7 @@ PEM = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
 # of value characters that is not itself a key (`__BIFROST_KEYVALUE_1__;Qz9vN2pLk9Rt4WmB`), and for a DBURL placeholder
 # followed by `@` and a second `...@` in the same authority (`:__BIFROST_DBURL_1__@Zq7v...@db.acme.io`).
 MASK_REMNANT = re.compile(r"__BIFROST_(?:BEARER|AUTHHEADER)_\d+__(?:\\?/|[+=:%])"
-                          r"|__BIFROST_PEM_\d+__" + _PEM_NL + r"[ \t]*[A-Za-z0-9+/]{16,}"
+                          r"|__BIFROST_PEM_\d+__[ \t]*" + _PEM_NL + r"[ \t]*[A-Za-z0-9+/]{16,}"
                           r"|__BIFROST_KEYVALUE_\d+__[,;)\]}'\"`][A-Za-z0-9+/!#$%^&*_.~\-]{8,}"
                           r"(?![=:(A-Za-z0-9+/!#$%^&*_.~\-])"
                           r"|__BIFROST_DBURL_\d+__@[^\s/\"'<>@]+@"
@@ -277,7 +279,15 @@ _KV_NAMESPACE = re.compile(r"(?i)^(?:self|this|cls|os|env|environ|process|config
 # carries a digit (Summer2024.Pass, hunter2.x) is still a literal.
 _KV_MEMBER = re.compile(r"^[a-z_$][A-Za-z_$]*(?:\.[A-Za-z_$][\w$]*)+$")
 _KV_KEYWORDS = frozenset({"await", "new", "yield", "typeof", "async", "lambda", "function", "fn", "func", "not",
-                          "await!", "go", "defer", "return", "import", "require", "readonly", "static"})
+                          "await!", "go", "defer", "return", "import", "require", "readonly", "static",
+                          "try", "try!", "try?"})   # rc13 (review A, FP): Swift/Kotlin `let token = try await ...`
+# rc13 (review A, FP): a constant on a CapitalisedType (`BuildConfig.MAPS_API_KEY`, `Constants.API_KEY`), and a PHP
+# variable read through a subscript or an arrow (`$_POST['password']`, `$cfg->token`), are code, not literals.
+_KV_TYPE_CONST = re.compile(r"^[A-Z][A-Za-z0-9]*(?:\.[A-Za-z_]\w*)*\.[A-Z][A-Z0-9]*_[A-Z0-9_]+$")
+_KV_PHP_VAR = re.compile(r"^\$[A-Za-z_]\w*(?:\[|->)")
+# rc13 (review A, detection B2): a QUOTED literal followed by a SPACE and a bracketed remark (`"..." (expires 2027)`,
+# `"..." [prod]`) is a literal with a remark, not a call or a subscript.
+_KV_REMARK_AFTER = re.compile(r"^[ \t]+[(\[]")
 _KV_EXPR_AFTER = re.compile(r"^\s*(?:\(|\[|\.[A-Za-z_$]|\+|\?\.|\?\?)")
 # A bare identifier with an underscore (access_token, API_KEY) is a variable or constant reference.
 # Known miss, documented: an UNQUOTED literal password that is shaped like one (my_pass_1) passes.
@@ -369,6 +379,10 @@ def _could_be_code(val: str, tail: str | None = None) -> bool:
                     end = i
                     break                 # the tail ran into its enclosing expression
                 depth[close[ch]] -= 1
+                if not strict and not any(depth.values()):
+                    end = i + 1
+                    break                 # rc13 (review A, FP): the call or subscript is complete here; what
+                                          # follows (a JSON wrapper's `"}`) belongs to the enclosing text
             elif not strict and ch in ";}" and not any(depth.values()) and not any(s[:i].count(q) % 2 for q in "\"'"):
                 end = i
                 break                     # the statement ends (`...expect("x");`, a JSON string's `"}`)
@@ -422,6 +436,8 @@ def _literal_is_credential(key: str, val: str, quoted, tail: str | None = None) 
             "password", "passwd", "passphrase", "pwd", "pass") or (words and words[-1].endswith("password"))):
         return False          # token=42 is a count; password=1234 is a PIN
     if not quoted:
+        if _KV_TYPE_CONST.match(val) or _KV_PHP_VAR.match(val):
+            return False      # rc13: BuildConfig.MAPS_API_KEY, $_POST['password']
         if val.startswith(("$(", "`")) or val.lower() in _KV_KEYWORDS or _KV_MEMBER.match(val):
             return False      # code: await x, $(cmd), response.token, import.meta.env.X (rc6, review 5)
         if ((_KV_CALL.match(val) or _KV_NAMESPACE.match(val)) and _could_be_code(val, tail)) or _KV_IDENTIFIER.match(val):
@@ -465,7 +481,7 @@ def keyvalue_is_credential(m: re.Match) -> bool:
             return False
         if _KV_TYPE_CAMEL.match(val) or val.lower() in _KV_TYPE_WORDS:
             return False      # a type annotation (rc8, review 7, S5)
-    if _KV_EXPR_AFTER.match(rest) and not (quoted and _KV_LITERAL_METHOD.match(rest)):
+    if _KV_EXPR_AFTER.match(rest) and not (quoted and (_KV_LITERAL_METHOD.match(rest) or _KV_REMARK_AFTER.match(rest))):
         return False          # 'Bearer ' + t, getToken (), x[0], a.b -- an expression, not a literal (rc6)
     return _literal_is_credential(key, val, quoted, tail=val + rest)
 
@@ -883,10 +899,110 @@ def _eol_normalised(text):
     return "".join(out), starts, ends
 
 
+# rc13 (review A, detection B1/B3): LINE DECORATIONS. Tool output wraps every line in something -- a docker build
+# step (`Step 4/9 : `, BuildKit `#5 [3/6] `), a diff marker (`+`, `-`), `cat -n` or Read-tool numbering (`  12\t`,
+# `  12→`), a blockquote (`> `) -- and often leaves trailing blanks. A shape anchored to the start or the end of a
+# line (Dockerfile `ENV`, a PEM body line) missed all of them. One more view: each line with its decoration and its
+# trailing blanks removed, mapped back like every other view.
+_DECOR = re.compile(r"(?m)^(?:[ \t]*\d+(?:\t|→)|>+[ \t]?|Step \d+/\d+ : |#\d+ \[[^\]\r\n]*\] |#\d+ "
+                    r"|[+\-](?![+\-]))")
+_TRAIL = re.compile(r"[ \t]+(?=\n|\Z)")
+# rc13 (review A, detection, non-blocking): HTML character references (`&quot;`, `&#34;`, `&#x27;`, `&amp;` ...).
+_HTML_REF = re.compile(r"&(?:quot|apos|amp|lt|gt|#(?:[0-9]{1,6}|[xX][0-9A-Fa-f]{1,6}));")
+_HTML_NAMED = {"quot": '"', "apos": "'", "amp": "&", "lt": "<", "gt": ">"}
+
+
+def _mapped(text, edits):
+    """Apply non-overlapping, sorted (a, b, replacement) edits to text, keeping the map back. None when no edit."""
+    if not edits:
+        return None
+    out, starts, ends, pos = [], [], [], 0
+    for a, b, rep in edits:
+        if a < pos:
+            continue
+        out.append(text[pos:a])
+        starts.extend(range(pos, a))
+        ends.extend(range(pos + 1, a + 1))
+        out.append(rep)
+        starts.extend([a] * len(rep))
+        ends.extend([b] * len(rep))
+        pos = b
+    out.append(text[pos:])
+    starts.extend(range(pos, len(text)))
+    ends.extend(range(pos + 1, len(text) + 1))
+    return "".join(out), starts, ends
+
+
+def _decor_stripped(text):
+    """(text with each line's decoration and trailing blanks removed, starts, ends), or None when nothing changes.
+    Expects LF line endings (it is applied to each LF view)."""
+    if not isinstance(text, str):
+        return None
+    edits = []
+    for m in _DECOR.finditer(text):
+        if m.end() > m.start():
+            # a second decoration right after the first (`  12→+ENV`, `> 3\t...`): strip it too
+            e = m.end()
+            m2 = _DECOR.match(text, e)
+            if m2 and m2.end() > e and text.rfind("\n", 0, e) == text.rfind("\n", 0, m.start()):
+                e = m2.end()
+            edits.append((m.start(), e, ""))
+    edits.extend((m.start(), m.end(), "") for m in _TRAIL.finditer(text))
+    edits.sort()
+    return _mapped(text, edits)
+
+
+def _html_decoded(text):
+    if not isinstance(text, str) or "&" not in text:
+        return None
+    edits = []
+    for m in _HTML_REF.finditer(text):
+        body = m.group(0)[1:-1]
+        if body.startswith("#"):
+            try:
+                ch = chr(int(body[2:], 16) if body[1:2] in "xX" else int(body[1:]))
+            except (ValueError, OverflowError):
+                continue
+            if not (ch.isprintable() or ch in "\n\t"):
+                continue
+        else:
+            ch = _HTML_NAMED[body]
+        edits.append((m.start(), m.end(), ch))
+    return _mapped(text, edits)
+
+
+# rc13 (review A, detection, non-blocking): percent-encoding (`%3D`, `%22`, `%0A` ...), as a form body or a URL
+# carries a whole pasted file. Decoded only when the text holds at least two `%XX` escapes.
+_PCT = re.compile(r"%([0-9A-Fa-f]{2})")
+
+
+def _pct_decoded(text):
+    if not isinstance(text, str) or text.count("%") < 2:
+        return None
+    edits = []
+    for m in _PCT.finditer(text):
+        ch = chr(int(m.group(1), 16))
+        if ch.isprintable() or ch in "\n\r\t":
+            edits.append((m.start(), m.end(), ch))
+    if len(edits) < 2:
+        return None
+    return _mapped(text, edits)
+
+
+def _compose(base, view):
+    """A view of a view, mapped back to the base's original: base = (text, starts, ends) or None for identity."""
+    vt, vs, ve = view
+    if base is None:
+        return view
+    _, bs, be = base
+    return vt, [bs[i] for i in vs], [be[j - 1] for j in ve]
+
+
 def canonical_views(text):
     """Every view of `text` a walker must read besides the text itself (rc12): its line-ending-normalised form, and each
-    unescaped level (unescaped_views) with and without normalised line endings. A list of (view, starts, ends);
-    view[i] came from text[starts[i]:ends[i]]. Empty when `text` has no CR and no string escape."""
+    unescaped level (unescaped_views) with and without normalised line endings. rc13 adds, for the text and each of
+    those views, its line-decoration-stripped form (_decor_stripped) and its HTML-decoded form. A list of
+    (view, starts, ends); view[i] came from text[starts[i]:ends[i]]. Empty when no view differs from the text."""
     if not isinstance(text, str):
         return []
     views = []
@@ -899,6 +1015,27 @@ def canonical_views(text):
         if n is not None:
             nt, ns, ne = n
             views.append((nt, [vs[i] for i in ns], [ve[j - 1] for j in ne]))
+    # rc13: decorations and HTML references, over the text and every view above (LF-normalised ones carry the map)
+    bases = [None] + list(views)
+    for base in bases:
+        btext = text if base is None else base[0]
+        if base is None and eol is not None:
+            continue          # the CR text's decorations are read through its LF view
+        for dec in (_html_decoded, _pct_decoded):
+            h = dec(btext)
+            if h is not None:
+                hv = _compose(base, h)
+                views.append(hv)
+                n = _eol_normalised(h[0])          # a decoded `%0D%0A` is a CRLF
+                if n is not None:
+                    hv = _compose(hv, n)
+                    views.append(hv)
+                d2 = _decor_stripped(hv[0])
+                if d2 is not None:
+                    views.append(_compose(hv, d2))
+        d = _decor_stripped(btext)
+        if d is not None:
+            views.append(_compose(base, d))
     return views
 
 
