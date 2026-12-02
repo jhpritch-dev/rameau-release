@@ -3567,10 +3567,15 @@ def fan_out_node(state: AutopilotState) -> dict:
         # _with_dep_context is a NO-OP for a subtask with dependencies=[] (every leg today),
         # so this is the identical call until the decomposer declares one. RFP coherence
         # sids were already removed from `ready` above, so they cannot be double-injected.
-        futures = {
-            executor.submit(_run_subtask_with_semaphore, _with_dep_context(subtasks[sid], completed)): sid
-            for sid in ready
-        }
+        # rc14 (review B, N1): count each leg against its graph's egress hold, so a release while a
+        # leg is still running (wave timeout + shutdown(wait=False)) is deferred until it ends.
+        import subtask_graph as _fo_sg
+        futures = {}
+        for sid in ready:
+            _fo_sg.leg_enter(_graph_id)
+            _fut = executor.submit(_run_subtask_with_semaphore, _with_dep_context(subtasks[sid], completed))
+            _fut.add_done_callback(lambda _f, _g=_graph_id: _fo_sg.leg_exit(_g))
+            futures[_fut] = sid
         try:
             for future in as_completed(futures, timeout=SUBTASK_WALL_CLOCK_TIMEOUT):
                 sid = futures[future]

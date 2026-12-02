@@ -342,8 +342,51 @@ def hold_graph_local(graph_id: str, reason: str) -> None:
     _offline_guard.tracing_blocked()     # rc13 (review A, F1): tracing off before the held graph runs
 
 
+# rc14 (review B, N1): a wave that times out shuts its executor down without waiting, so a RUNNING leg
+# outlives run_autopilot. The hold must outlive it too: every submitted leg is counted, and a release
+# while legs are still in flight is deferred until the last one finishes or is cancelled.
+_HELD_LEGS: dict[str, int] = {}
+_RELEASE_PENDING: set[str] = set()
+
+
+def leg_enter(graph_id: str | None) -> None:
+    """Count one submitted leg of a held graph. Called before the leg is submitted."""
+    if not graph_id:
+        return
+    with _EGRESS_HELD_LOCK:
+        if graph_id in _EGRESS_HELD_GRAPHS:
+            _HELD_LEGS[graph_id] = _HELD_LEGS.get(graph_id, 0) + 1
+
+
+def leg_exit(graph_id: str | None) -> None:
+    """One leg of a held graph finished or was cancelled. Completes a deferred release."""
+    if not graph_id:
+        return
+    released = False
+    with _EGRESS_HELD_LOCK:
+        n = _HELD_LEGS.get(graph_id, 0)
+        if n <= 0:
+            return
+        n -= 1
+        if n:
+            _HELD_LEGS[graph_id] = n
+        else:
+            _HELD_LEGS.pop(graph_id, None)
+            if graph_id in _RELEASE_PENDING:
+                _RELEASE_PENDING.discard(graph_id)
+                _EGRESS_HELD_GRAPHS.pop(graph_id, None)
+                released = True
+    if released:
+        _offline_guard.tracing_blocked()
+
+
 def release_graph_hold(graph_id: str) -> None:
     with _EGRESS_HELD_LOCK:
+        if _HELD_LEGS.get(graph_id, 0) > 0:
+            _RELEASE_PENDING.add(graph_id)   # legs still running: the last leg_exit releases it
+            log.warning("EGRESS_HOLD: graph %s returned with %d leg(s) still running; hold kept until they finish",
+                        graph_id, _HELD_LEGS[graph_id])
+            return
         _EGRESS_HELD_GRAPHS.pop(graph_id, None)
     _offline_guard.tracing_blocked()     # restores the operator's tracing env once nothing is held
 
