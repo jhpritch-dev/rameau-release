@@ -7,7 +7,7 @@ pattern, and both missed the most common pastes: a key NAMED with an underscore 
 DB_PASSWORD=, AWS_SECRET_ACCESS_KEY=) because the key pattern began with a word boundary, and the
 current provider key formats (sk-proj-, github_pat_, AIza..., hf_..., sk_live_...). A pasted .env
 therefore reached a cloud tier neither held nor masked. One definition now serves both, so the
-mask can never be narrower than the hold.
+mask reads the same shapes as the hold.
 
 This file is byte-identical in harness/router and services/router (a test checks it), and is
 deliberately NOT named *credential* -- the router image's .dockerignore excludes that pattern.
@@ -51,6 +51,24 @@ SECRET = re.compile(
     r"|SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43,}"      # SendGrid (rc9, review 8, S4)
     r"|SK[0-9a-f]{32}"                                   # Twilio API key SID (rc10, review 9)
     r")" + _TOKEN_END)
+
+# rc11 (review 10, B3): a provider token CUT OFF by a truncation -- the text ends inside it, or the next line is a
+# `[... truncated ...]` marker. The full-length formats above cannot match a cut token, and what is left of it is
+# still most of a live credential. Only at a cut, and only with a body that reads as key material (a digit, or
+# both cases; AWS ids are upper-case), so `npm_install` at the end of a message is not one.
+_CUT = r"(?=[ \t]*(?:\Z|(?:\r?\n|\\r?\\n)[ \t]*\[\.\.\.[ \t]*truncated))"
+CUTSECRET = re.compile(
+    _TOKEN_START + r"(?:(?:sk-(?:ant-(?:api\d+-)?|proj-|svcacct-|admin-|None-|or-v1-)?|github_pat_|gh[pousr]_"
+    r"|glpat-|AIza|hf_|(?:sk|rk)_(?:live|test)_|xox[abprs]-|npm_|ya29\.|SG\.)(?P<body>[A-Za-z0-9_\-.]{6,})"
+    r"|(?:AKIA|ASIA)(?P<aws>[0-9A-Z]{6,15})|SK(?P<twilio>[0-9a-f]{12,31}))" + _CUT)
+
+
+def cutsecret_is_credential(m: re.Match) -> bool:
+    if m.group("aws") or m.group("twilio"):
+        return True
+    body = m.group("body")
+    return bool(re.search(r"\d", body) or (re.search(r"[a-z]", body) and re.search(r"[A-Z]", body)))
+
 
 # `Authorization: Basic|Bearer|Token <credential>` -- a pasted request header.
 # rc8 (review 7, B3): also the header written as CODE or JSON -- the key in quotes, a subscript, a call:
@@ -99,7 +117,11 @@ MASK_REMNANT = re.compile(r"__BIFROST_(?:BEARER|AUTHHEADER)_\d+__(?:\\?/|[+=:%])
                           r"|__BIFROST_PEM_\d+__" + _PEM_NL + r"[ \t]*[A-Za-z0-9+/]{16,}"
                           r"|__BIFROST_KEYVALUE_\d+__[,;)\]}'\"`][A-Za-z0-9+/!#$%^&*_.~\-]{8,}"
                           r"(?![=:(A-Za-z0-9+/!#$%^&*_.~\-])"
-                          r"|__BIFROST_DBURL_\d+__@[^\s/\"'<>@]+@")
+                          r"|__BIFROST_DBURL_\d+__@[^\s/\"'<>@]+@"
+                          # rc11 (review 10, B1): FAIL CLOSED on any remnant -- a run of 8+ value characters glued to
+                          # ANY credential placeholder, directly or after one quote (escaped or not). A placeholder is
+                          # never followed by more value with no separator; when it is, the mask stopped inside a value.
+                          r"|__BIFROST_[A-Z]+_\d+__(?:\\*[\"'])?(?!_*__BIFROST_)[A-Za-z0-9+/=_\-]{8,}")
 REMNANT_KIND = re.compile(r"__BIFROST_([A-Z]+)_\d+__")
 # rc8 (review 7, S4): a Slack incoming-webhook URL -- the path IS the credential.
 SLACKHOOK = re.compile(r"https?://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/\-]{20,}")
@@ -147,13 +169,24 @@ JWT = re.compile(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z
 KEYVALUE = re.compile(
     r"(?:" + _ESC_BEFORE + r"|(?<![A-Za-z0-9_.\-\\]))(?<!\$\{)(?P<key>_*[A-Za-z0-9][A-Za-z0-9_.\-]*)"
     r"\\?[\"']?[ \t]*(?P<sep>=>|:=|[:=])(?!//)[ \t]*"
-    r"(?P<val>(?:[bBrRuUfF]{1,2}|@)(?:\"[^\"\r\n]*\"|'[^'\r\n]*')"
-    r"|\\\"[^\"\r\n]*?\\\"|\"[^\"\r\n]*\"|'[^'\r\n]*'|\$\{\{[^}\r\n]*\}\}|\$\{[^}\r\n]*\}|\{\{[^}\r\n]*\}\}"
+    # rc11 (review 10, B1): a quoted value honours backslash escapes -- `"Zq\"Lk8..."` is ONE value. Before rc11 it
+    # stopped at the escaped quote and the rest of the password went out after the placeholder. A literal `\n` /
+    # `\r` (an escaped line break) still ends it.
+    r"(?P<val>(?:[bBrRuUfF]{1,2}|@)(?:" + r"\"(?:[^\"\\\r\n]|\\[^nr\r\n])*\"|'(?:[^'\\\r\n]|\\[^nr\r\n])*')"
+    r"|\\\"[^\"\r\n]*?\\\"|\"(?:[^\"\\\r\n]|\\[^nr\r\n])*\"|'(?:[^'\\\r\n]|\\[^nr\r\n])*'"
+    r"|\$\{\{[^}\r\n]*\}\}|\$\{[^}\r\n]*\}|\{\{[^}\r\n]*\}\}"
+    # rc11 (review 10, B3): an UNTERMINATED quoted value -- the opening quote and no closing quote before the end of
+    # the line (a file read cut off mid-value, `SECRET_KEY = 'Qyk4de...`). Also prefixed and JSON-escaped.
+    r"|(?:(?:[bBrRuUfF]{1,2}|@)?(?:\"(?:[^\"\\\r\n]|\\[^nr\r\n])*|'(?:[^'\\\r\n]|\\[^nr\r\n])*)"
+    r"|\\\"(?:[^\"\\\r\n]|\\[^\"nr\r\n])*)(?=\r|\n|\\[nr]|\Z)"
     r"|\{[^{}\s]*\}|(?:[^\s\"',;)\]}\\]|\\(?![nrt\"']))+"
     # rc10 (review 9, B2): an UNQUOTED value keeps going through `; , ) ] } ' " \`` when more value characters follow
     # with no space (`DB_PASSWORD=Xy7;Qz9vN2pLk9Rt4WmB`). Trailing punctuation still ends it (`password: hunter2},`).
     # The hold and the mask read this one group, so the span the mask replaces is the span the hold decided on.
-    r"(?:[,;)\]}'\"`]+(?:[^\s\"',;)\]}\\`]|\\(?![nrt\"']))+)*)")
+    # rc11 (review 10, S): the part after the punctuation must hold a letter or digit -- `token=None):` is `None`,
+    # not `None):`.
+    r"(?:[,;)\]}'\"`]+(?:[^\s\"',;)\]}\\`A-Za-z0-9]|\\(?![nrt\"']))*[A-Za-z0-9]"
+    r"(?:[^\s\"',;)\]}\\`]|\\(?![nrt\"']))*)*)")
 # A command-line flag: `mysql --password X`, `--token=X`, `--api-key "X"`. Never a short flag (-p is too
 # ambiguous to read as a credential).
 CLIFLAG = re.compile(
@@ -268,6 +301,54 @@ _DOC_EXAMPLE = re.compile(r"EXAMPLE")
 
 _KV_PREFIXED_MASK = re.compile(r"^(?:[A-Za-z0-9]{1,8}[-_]){1,3}(?:[xX*\u2022.]{4,}|\.{3}|\u2026)$")
 
+# ---- rc11 (review 10) -----------------------------------------------------------------------------------
+# B3: an UNTERMINATED quoted value -- the KEYVALUE pattern's value group also takes an opening quote with no closing
+# quote before the end of the line. Such a value is a literal of at least this many characters.
+_UNTERMINATED_MIN = 6
+# The same unterminated quoted value, for the SQL, PHP define and XML shapes below.
+_UNTERM_Q = (r"(?:'(?:[^'\\\r\n]|\\[^nr\r\n])*|\"(?:[^\"\\\r\n]|\\[^nr\r\n])*)(?=\r|\n|\\[nr]|\Z)")
+_CLOSED_LITERAL = re.compile(r"\"(?:[^\"\\\r\n]|\\[^nr\r\n])*\"|'(?:[^'\\\r\n]|\\[^nr\r\n])*'|\\\"[^\"\r\n]*?\\\"",
+                             re.S)
+
+
+def is_unterminated(raw: str) -> bool:
+    """True when a value group opens a quote (`"`, `'`, or JSON-escaped `\\"`) that it never closes."""
+    if not raw or not (raw[0] in "\"'" or raw.startswith(("\\\"", "\\'"))):
+        return False
+    return _CLOSED_LITERAL.fullmatch(raw) is None
+
+
+# S (false positives): an unquoted value that is CODE, not a literal.
+#   a generic call or type            writable<string | null>(null), new Map<string, Token>()
+#   a variable in an argument list    f(token=tok), def __init__(self, token=None)  (None is a masked word)
+#   a variable in a dict literal      json={'username': user, 'password': pw}
+_KV_GENERIC = re.compile(r"^[A-Za-z_$][\w$.]*<[A-Za-z_]")
+# A VARIABLE name, as code spells one: lower-case words with underscores (`pw`, `user_token`) or camelCase
+# (`authToken`), no digits. `f(password=s3cr3tPw)` keeps holding -- a digit or a mixed-case run reads as a literal.
+_KV_IDENT = re.compile(r"^(?:[a-z_$][a-z_$]*|[a-z]+(?:[A-Z][a-z]+)+)$")
+
+
+def _kv_is_code_reference(m: re.Match, val: str, rest: str) -> bool:
+    if _KV_GENERIC.match(val):
+        return True
+    if not _KV_IDENT.match(val):
+        return False
+    after = rest.lstrip()[:1]
+    if after not in ("", ",", ")", "}"):
+        return False
+    s = m.string
+    line_start = max(s.rfind("\n", 0, m.start()), s.rfind("\r", 0, m.start())) + 1
+    prefix = s[line_start:m.start("key")]
+    key_end = m.end("key")
+    key_quoted = s[key_end:key_end + 1] in ("\"", "'") or s.startswith(("\\\"", "\\'"), key_end)
+    if key_quoted:
+        before = prefix.rstrip().rstrip("\"'\\").rstrip()
+        if before[-1:] in ("{", ",", "("):
+            return True       # {'username': user, 'password': pw}
+    if after in (",", ")") and prefix.count("(") > prefix.count(")"):
+        return True           # f(token=tok)
+    return False
+
 
 def _literal_is_credential(key: str, val: str, quoted) -> bool:
     if len(val) < 2 or val.startswith(("__BIFROST_", "=")):
@@ -315,9 +396,19 @@ def keyvalue_is_credential(m: re.Match) -> bool:
         if "f" in prefix.group(0).lower() and "{" in raw:
             return False      # an f-string with a substitution is code (rc7)
         raw = raw[prefix.end():]      # b'...', r"...", @"..." -- still a literal (rc7, review 6)
+    if is_unterminated(raw):
+        # rc11 (review 10, B3): a quoted value cut off before its closing quote (a truncated file). It is a literal;
+        # it must be long enough to be one -- `token = "` alone, or `'s` in prose, is not.
+        opener = raw[1] if raw.startswith("\\") else raw[0]
+        val = (raw[2:] if raw.startswith("\\") else raw[1:]).strip()
+        if m.group("sep") == ":" and re.search(r"\s", val):
+            return False      # `secret: 'cause I said so` -- after `:` an apostrophe and words are prose
+        return len(val) >= _UNTERMINATED_MIN and _literal_is_credential(key, val, opener)
     quoted = raw[:1] if (raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2) else ""
     val = (raw[1:-1] if quoted else raw).strip()
     rest = _REST_CUT.split(m.string[m.end():], 1)[0]
+    if not quoted and _kv_is_code_reference(m, val, rest):
+        return False          # rc11 (review 10, S): f(token=tok), {'password': pw}, writable<string | null>(null)
     if not quoted and m.group("sep") == ":":
         if not _KV_LINE_END.match(rest):
             return False
@@ -420,6 +511,11 @@ def netrc_is_credential(m: re.Match) -> bool:
 _XML_NL = r"[ \t]*(?:\r?\n|\r|\\r\\n|\\n)?[ \t]*"
 XMLCRED = re.compile(r"<(?P<tag>(?:[A-Za-z][\w.\-]*:)?(?P<key>[A-Za-z_][\w.\-]*))>" + _XML_NL +
                      r"(?P<val>[^<\s][^<\r\n]*?[^<\s\\]|[^<\s\\]{2})" + _XML_NL + r"</(?P=tag)>")
+# rc11 (review 10, B3): an element cut off before its closing tag (a truncated settings.xml): `<password>VALUE` to the
+# end of the line with no `</password>`.
+XMLOPEN = re.compile(r"<(?P<tag>(?:[A-Za-z][\w.\-]*:)?(?P<key>[A-Za-z_][\w.\-]*))>[ \t]*"
+                     r"(?P<val>[^<\s\\](?:[^<\r\n\\]|\\[^nr\r\n])*?)[ \t]*"
+                     r"(?=(?:</[\w.:\-]*)?(?:\r|\n|\\[nr]|\Z))")
 
 
 def xmlcred_is_credential(m: re.Match) -> bool:
@@ -428,13 +524,29 @@ def xmlcred_is_credential(m: re.Match) -> bool:
         _literal_is_credential(m.group("key"), val, '"')
 
 
+def xmlopen_is_credential(m: re.Match) -> bool:
+    return len(m.group("val").strip()) >= _UNTERMINATED_MIN and xmlcred_is_credential(m)
+
+
 # PHP define('DB_PASSWORD', '...')
 PHPDEFINE = re.compile(r"(?i)(?:" + _ESC_BEFORE + r"|(?<![A-Za-z0-9_]))define\s*\(\s*\\?[\"'](?P<key>[A-Za-z0-9_]+)"
-                       r"\\?[\"']\s*,\s*(?P<val>'[^'\r\n]*'|\\\"[^\"\r\n]*?\\\"|\"[^\"\r\n]*\")")
+                       r"\\?[\"']\s*,\s*(?P<val>'[^'\r\n]*'|\\\"[^\"\r\n]*?\\\"|\"[^\"\r\n]*\"|" + _UNTERM_Q + r")")
+
+
+def _unterminated_literal(raw: str):
+    """(val, opener) for an unterminated quoted value of at least _UNTERMINATED_MIN characters, else None."""
+    if not is_unterminated(raw):
+        return None
+    val = raw[1:].strip()
+    return (val, raw[0]) if len(val) >= _UNTERMINATED_MIN else ("", raw[0])
 
 
 def phpdefine_is_credential(m: re.Match) -> bool:
     raw = m.group("val")
+    unt = _unterminated_literal(raw)
+    if unt is not None:       # rc11 (review 10, B3): define('DB_PASSWORD', 'cut-off...
+        return bool(unt[0]) and _key_is_credential(m.group("key")) and \
+            _literal_is_credential(m.group("key"), unt[0], unt[1])
     if raw.startswith('\\"') and raw.endswith('\\"') and len(raw) >= 4:
         raw = raw[1:-2] + '"'     # JSON-escaped quotes (rc8)
     val, quoted = _unquote(raw)
@@ -443,10 +555,13 @@ def phpdefine_is_credential(m: re.Match) -> bool:
 
 # SQL: CREATE/ALTER USER ... IDENTIFIED BY '...' / WITH [ENCRYPTED] PASSWORD '...'
 SQLPASS = re.compile(r"(?i)\b(?:identified\s+(?:with\s+\S+\s+)?by|with\s+(?:encrypted\s+)?password|password\s*=)"
-                     r"\s+(?P<val>'[^'\r\n]*'|\"[^\"\r\n]*\")")
+                     r"\s+(?P<val>'[^'\r\n]*'|\"[^\"\r\n]*\"|" + _UNTERM_Q + r")")
 
 
 def sqlpass_is_credential(m: re.Match) -> bool:
+    unt = _unterminated_literal(m.group("val"))
+    if unt is not None:       # rc11 (review 10, B3): ... PASSWORD 'cut-off...
+        return bool(unt[0]) and _literal_is_credential("password", unt[0], unt[1])
     val, quoted = _unquote(m.group("val"))
     return _literal_is_credential("password", val, quoted)
 
@@ -457,8 +572,9 @@ def sqlpass_is_credential(m: re.Match) -> bool:
 # `SET PASSWORD [FOR user] = '...'` (optionally `PASSWORD('...')`). The value must be a quoted literal: `PASSWORD
 # NULL`, `PASSWORD $1` and psql's `:'pw'` are not credentials.
 SQLROLE = re.compile(r"(?i)\b(?:create|alter)\s+(?:role|user|login)\s[^;\r\n]*?\b(?:(?:un)?encrypted\s+)?password"
-                     r"\s*=?\s*(?P<val>'[^'\r\n]*'|\"[^\"\r\n]*\")")
-SETPASS = re.compile(r"(?i)\bset\s+password\b[^=;\r\n]*=\s*(?:password\s*\(\s*)?(?P<val>'[^'\r\n]*'|\"[^\"\r\n]*\")")
+                     r"\s*=?\s*(?P<val>'[^'\r\n]*'|\"[^\"\r\n]*\"|" + _UNTERM_Q + r")")
+SETPASS = re.compile(r"(?i)\bset\s+password\b[^=;\r\n]*=\s*(?:password\s*\(\s*)?(?P<val>'[^'\r\n]*'|\"[^\"\r\n]*\""
+                     r"|" + _UNTERM_Q + r")")
 
 
 # ---- provider placeholders --------------------------------------------------------------------------
@@ -546,17 +662,34 @@ def json_container(s):
     """rc8 (review 7, B2): the decoded value when the string `s` holds a JSON object or array (an OpenAI tool
     call's `arguments` is always one), else None. The walkers read the decoded structure too, so a pair or a
     line inside it is seen the way it was written, not through its escapes."""
-    if not isinstance(s, str):
-        return None
-    st = s.strip()
-    if len(st) < 2 or st[0] not in "{[" or st[-1] not in "}]":
-        return None
+    return json_container_layers(s)[0]
+
+
+def json_container_layers(s):
+    """(value, layers): json_container's value, and how many JSON STRING literals wrapped it (0 for plain JSON
+    text). rc11 (review 10, B4): JSON encoded twice -- a JSON string literal whose text is itself JSON -- is decoded
+    too, up to VIEW_DEPTH wraps; a mask re-encodes the same number of times."""
     import json
-    try:
-        v = json.loads(st)
-    except Exception:  # noqa: BLE001
-        return None
-    return v if isinstance(v, (dict, list)) else None
+    for layers in range(VIEW_DEPTH + 1):
+        if not isinstance(s, str):
+            return None, 0
+        st = s.strip()
+        if len(st) < 2:
+            return None, 0
+        if st[0] == '"' and st[-1] == '"':
+            try:
+                s = json.loads(st)
+            except Exception:  # noqa: BLE001
+                return None, 0
+            continue
+        if st[0] not in "{[" or st[-1] not in "}]":
+            return None, 0
+        try:
+            v = json.loads(st)
+        except Exception:  # noqa: BLE001
+            return None, 0
+        return (v, layers) if isinstance(v, (dict, list)) else (None, 0)
+    return None, 0
 
 
 def credential_key(key) -> bool:
@@ -570,23 +703,25 @@ def credential_key(key) -> bool:
 # encoding/json writes `&` and `=` as `\u0026` and `\u003d`, so a query parameter or a URL key no longer read as one.
 # Every walker scans an UNESCAPED VIEW of such text as well (`\/` -> `/`, `\uXXXX` -> the character, except a
 # quote, a backslash or a control character), and the mask maps a view match back onto the original text.
-_JSON_ESC = re.compile(r"\\/|\\u([0-9A-Fa-f]{4})")
+# rc11 (review 10, B2/B4): the view decodes EVERY string escape -- `\"`, `\'`, `\\`, `\n`, `\r`, `\t`, `\/` and
+# `\uXXXX` -- and is taken again over its own result, up to VIEW_DEPTH levels, so a prefixed literal written inside
+# JSON (`@\"...\"`, `r\"...\"`) and JSON encoded twice (a JSON string holding JSON text) are read as written. Each
+# level maps back onto the original text.
+_JSON_ESC = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|([\"'\\/nrt]))")
+_ESC_CHARS = {"n": "\n", "r": "\r", "t": "\t"}
+VIEW_DEPTH = 3
 
 
-def unescaped_view(text):
-    """(view, starts, ends) when `text` carries a `\\/` or `\\uXXXX` escape, else None. view[i] came from
-    text[starts[i]:ends[i]], so a view span (a, b) is the original span (starts[a], ends[b - 1])."""
-    if not isinstance(text, str) or ("\\/" not in text and "\\u" not in text):
-        return None
+def _unescape_once(text):
     out, starts, ends, pos = [], [], [], 0
     for m in _JSON_ESC.finditer(text):
         a, b = m.start(), m.end()
         if m.group(1):
             ch = chr(int(m.group(1), 16))
-            if ch in "\"\\" or not ch.isprintable():
+            if not (ch.isprintable() or ch in "\n\r\t"):
                 continue
         else:
-            ch = "/"
+            ch = _ESC_CHARS.get(m.group(2), m.group(2))
         out.append(text[pos:a])
         starts.extend(range(pos, a))
         ends.extend(range(pos + 1, a + 1))
@@ -602,12 +737,42 @@ def unescaped_view(text):
     return "".join(out), starts, ends
 
 
+def unescaped_views(text):
+    """Every unescaped view of `text`, shallowest first: a list of (view, starts, ends). view[i] came from
+    text[starts[i]:ends[i]], so a view span (a, b) is the original span (starts[a], ends[b - 1]). Empty when
+    `text` carries no string escape."""
+    if not isinstance(text, str) or "\\" not in text:
+        return []
+    views = []
+    cur, cstarts, cends = text, None, None
+    for _ in range(VIEW_DEPTH):
+        v = _unescape_once(cur)
+        if v is None:
+            break
+        vtext, vs, ve = v
+        if cstarts is not None:
+            vs = [cstarts[i] for i in vs]
+            ve = [cends[i - 1] for i in ve]
+        views.append((vtext, vs, ve))
+        if "\\" not in vtext:
+            break
+        cur, cstarts, cends = vtext, vs, ve
+    return views
+
+
+def unescaped_view(text):
+    """The first (shallowest) unescaped view, or None (rc9's interface; the walkers read every level)."""
+    views = unescaped_views(text)
+    return views[0] if views else None
+
+
 # Order matters for the MASK: the most specific shapes claim their text first (rc7: every shape is decided
 # against the original text, and a later shape never claims text an earlier one already claimed).
 CREDENTIAL_SHAPES: list[tuple[str, re.Pattern, str | None, object]] = [
     ("PEM", PEM, None, None),
     ("PEM", B64PEM, None, b64pem_is_credential),          # rc8: base64 PEM private key
     ("SECRET", SECRET, None, secret_is_credential),
+    ("SECRET", CUTSECRET, None, cutsecret_is_credential),  # rc11: a token cut off by a truncation
     ("SECRET", SLACKHOOK, None, None),                    # rc8: Slack webhook URL
     ("AUTHHEADER", AUTHHEADER, "cred", None),
     ("BEARER", BEARER, None, bearer_is_credential),   # rc9: prose `Bearer token/credential` is not one
@@ -623,6 +788,7 @@ CREDENTIAL_SHAPES: list[tuple[str, re.Pattern, str | None, object]] = [
     ("KEYVALUE", CURLUSER, "val", curluser_is_credential),
     ("KEYVALUE", NETRC, "val", netrc_is_credential),
     ("KEYVALUE", XMLCRED, "val", xmlcred_is_credential),
+    ("KEYVALUE", XMLOPEN, "val", xmlopen_is_credential),  # rc11: <password>value cut off before </password>
     ("KEYVALUE", PHPDEFINE, "val", phpdefine_is_credential),
     ("KEYVALUE", SQLPASS, "val", sqlpass_is_credential),
     ("KEYVALUE", SQLROLE, "val", sqlpass_is_credential),  # rc9: CREATE/ALTER ROLE|USER ... PASSWORD '...'

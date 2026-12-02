@@ -135,6 +135,29 @@ _PATTERNS: list[tuple[str, re.Pattern, str | None, object]] = (
 
 _PLACEHOLDER = re.compile(r"__BIFROST_[A-Z]+_\d+__")
 
+# rc11 (review 10, B1-B4): the kinds whose value the mask carries to the end of its logical line when the value is
+# quoted, escaped, prefixed or unterminated (see sanitize_outbound). KEYVALUE covers every assignment-shaped
+# credential (KEYVALUE, CLIFLAG, PHP define, SQL, XML, ...).
+_TO_EOL_KINDS = frozenset({"KEYVALUE"})
+_QUOTED_START = re.compile(r"(?:[bBrRuUfF]{1,2}|@)?\\*[\"']")
+_LINE_END = re.compile(r"\r|\n|\\+[rn]")
+
+
+def _quoted_value(text: str, a: int, b: int) -> bool:
+    """True when the value text[a:b] opens with a quote -- plain, escaped (`\\"`), or after a string prefix."""
+    return _QUOTED_START.match(text, a, b) is not None
+
+
+def _line_end(text: str, b: int, claimed) -> int:
+    """The end of the logical line that position b is on: the next CR, LF or escaped `\\r` / `\\n` (at any escape
+    depth). Stops short of a span another shape has already claimed."""
+    m = _LINE_END.search(text, b)
+    end = m.start() if m else len(text)
+    for ca, _cb, _ph in claimed:
+        if b <= ca < end:
+            end = ca
+    return end
+
 
 # Leak-critical classes only. SECRET/BEARER/HEXSECRET are credentials that must NEVER
 # egress; EMAIL/WINPATH/NIXPATH/PRIVIP are privacy/fidelity concerns whose masking would
@@ -177,6 +200,11 @@ def sanitize_outbound(text: str, kinds: frozenset[str] | None = None) -> tuple[s
     # context window, so the hex key was held but sent unmasked under an override. An earlier shape still
     # claims its text first; a later span that overlaps a claimed one is skipped.
     claimed: list[tuple[int, int, str]] = []
+    # rc11 (review 10, B1-B4): FAIL CLOSED. A credential value that is quoted, escaped, prefixed, unterminated, or
+    # found only through an unescaped view of the text (escaped or double-escaped JSON) is masked to the END OF ITS
+    # LOGICAL LINE -- the next CR, LF, or escaped `\r` / `\n` -- not to the end of what the pattern read. Escapes and
+    # truncation are where a pattern's idea of "the value" and the real value part company; past the value there is
+    # nothing on that line the cloud needs more than the credential needs to stay home.
     for kind, pat, group, pred in _PATTERNS:
         if kinds is not None and kind not in kinds:
             continue
@@ -185,13 +213,15 @@ def sanitize_outbound(text: str, kinds: frozenset[str] | None = None) -> tuple[s
             a, b = (m.span(group) if group is not None else m.span())
             if a < 0 or b <= a or any(a < cb and ca < b for ca, cb, _ in claimed):
                 continue
+            if kind in _TO_EOL_KINDS and _quoted_value(text, a, b):
+                b = _line_end(text, b, claimed)
             claimed.append((a, b, repl(_Span(text[a:b]))))
-    # rc9 (review 8, S1): the same shapes over an UNESCAPED VIEW of text that carries JSON string escapes (`\/`,
-    # `\u0026`) but is not one JSON value -- a JSONL log, a prefixed log line. A view match is mapped back onto the
-    # original text, which is what gets masked; a span an original-text match already claimed is skipped.
-    view = egress_shapes.unescaped_view(text)
-    if view is not None:
-        vtext, vstarts, vends = view
+    # rc9 (review 8, S1): the same shapes over an UNESCAPED VIEW of text that carries string escapes -- a JSONL log,
+    # a prefixed log line. A view match is mapped back onto the original text, which is what gets masked.
+    # rc11 (review 10, B2/B4): every escape (`\"`, `\\`, `\n`, ...) and every level up to egress_shapes.VIEW_DEPTH;
+    # a view match that overlaps text already claimed is MERGED with it (the wider span wins) instead of skipped --
+    # a PEM header claimed on the original text no longer leaves the key body the view found.
+    for vtext, vstarts, vends in egress_shapes.unescaped_views(text):
         for kind, pat, group, pred in _PATTERNS:
             if kinds is not None and kind not in kinds:
                 continue
@@ -201,8 +231,15 @@ def sanitize_outbound(text: str, kinds: frozenset[str] | None = None) -> tuple[s
                 if va < 0 or vb <= va:
                     continue
                 a, b = vstarts[va], vends[vb - 1]
-                if any(a < cb and ca < b for ca, cb, _ in claimed):
-                    continue
+                if kind in _TO_EOL_KINDS:
+                    b = max(b, _line_end(text, b, []))
+                over = [c for c in claimed if a < c[1] and c[0] < b]
+                if over:
+                    ua, ub = min([a] + [c[0] for c in over]), max([b] + [c[1] for c in over])
+                    if all(c[0] <= a and b <= c[1] for c in over):
+                        continue          # already inside one claimed span
+                    claimed = [c for c in claimed if c not in over]
+                    a, b = ua, ub
                 claimed.append((a, b, repl(_Span(text[a:b]))))
     if not claimed:
         return text, mapping
@@ -281,11 +318,15 @@ def _mask_value(value, san, depth=0, pair=None, cred_key=None):
         # rc8 (review 7, B2): a string holding a JSON object or array (a tool call's `arguments`) is masked
         # through its DECODED structure -- pairs and lines as written, not through escapes -- and re-encoded
         # when anything changed; the text mask then runs over the result (a no-op on placeholders).
-        dec = egress_shapes.json_container(value)
+        # rc11 (review 10, B4): JSON encoded twice (a JSON string literal holding JSON text) is decoded too, and
+        # re-encoded the same number of times, so the cloud model receives the shape it was sent.
+        dec, layers = egress_shapes.json_container_layers(value)
         if dec is not None:
             mdec = _mask_value(dec, san, depth + 1, pair)
             if mdec is not dec:
                 value = json.dumps(mdec, ensure_ascii=False)
+                for _ in range(layers):
+                    value = json.dumps(value, ensure_ascii=False)
         return san(value)
     if isinstance(value, dict):
         out, changed = {}, False

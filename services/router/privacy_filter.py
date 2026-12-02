@@ -122,10 +122,26 @@ def _ip_context_ok(m: re.Match) -> bool:
     return False
 
 
+# rc11 (review 10, S): `git@host` / `hg@host` after `ssh`, `scp`, `sftp` or `mosh` (with options) is an SSH remote,
+# not a person (`ssh git@github.com`, `ssh -T git@gitlab.com`) -- like `git@host:org/x`. Anywhere else it is an address.
+_SSH_REMOTE_BEFORE = re.compile(r"(?:^|[\s;&|(\"'`]|\\[nrt])(?:ssh|scp|sftp|mosh)(?:[ \t]+-\S+)*[ \t]+$")
+
+
+def _email_is_private(m: re.Match) -> bool:
+    if _EXAMPLE_DOMAIN.search(m.group("domain")):
+        return False
+    s = m.string
+    if s.startswith(("git@", "hg@"), m.start()):
+        line = s[max(s.rfind("\n", 0, m.start()), s.rfind("\r", 0, m.start())) + 1:m.start()]
+        if _SSH_REMOTE_BEFORE.search(line):
+            return False
+    return True
+
+
 _HOLD_KINDS: list[tuple[str, re.Pattern, object]] = (
     [(k, rx, pred) for k, rx, _grp, pred in _shapes.CREDENTIAL_SHAPES]
     + [
-        ("EMAIL", _EMAIL, lambda m: not _EXAMPLE_DOMAIN.search(m.group("domain"))),
+        ("EMAIL", _EMAIL, _email_is_private),
         ("WINPATH", _WINPATH, lambda m: not _user_is_placeholder(m.group("user"))),
         ("NIXPATH", _NIXPATH, lambda m: not _user_is_placeholder(m.group("user"))),
         ("UNCPATH", _UNCPATH, None),
@@ -176,8 +192,7 @@ def _strings(value, out, depth=0, cred_key=None):
         raise _Unreadable("nesting too deep")
     if isinstance(value, str):
         out.append(value)
-        view = _shapes.unescaped_view(value)         # rc9 (review 8, S1): `\/`, `\u0026` in JSONL / log lines
-        if view is not None:
+        for view in _shapes.unescaped_views(value):   # rc11 (review 10, B2/B4): every escape, every level
             out.append(view[0])
         dec = _shapes.json_container(value)          # rc8 (review 7, B2): a JSON string's contents too
         if dec is not None:
