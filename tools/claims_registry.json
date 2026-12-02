@@ -20,7 +20,7 @@
   {
    "id": "G-LOCAL-2",
    "doc": "README.md",
-   "text": "- **`X-Bifrost-Egress: local`** (any value other than exactly `cloud`): the request has no cloud tier in its cascade, its TWO_PASS review is not run, its AUTOPILOT legs (including `/ap` and `/autopilot` typed in chat) refuse every cloud leg, it runs no web search, and no LangSmith / LangChain trace is uploaded while its graph run is held -- whatever it contains.",
+   "text": "- **`X-Bifrost-Egress: local`** (any value other than exactly `cloud`): the request has no cloud tier in its cascade, its TWO_PASS review is not run, its AUTOPILOT legs (including `/ap` and `/autopilot` typed in chat) refuse every cloud leg, it runs no web search through the enrichment search or the tool loop (the explicit `GET`/`POST /search` and `POST /fetch` endpoints do not read the directive online -- do not call them with private text), and no LangSmith / LangChain trace is uploaded while its graph run is held -- whatever it contains.",
    "tests": [
     "harness/router/tests/test_rc3_egress_matrix.py::test_a_held_request_never_reaches_a_cloud_tier",
     "harness/router/tests/test_rc3_egress_matrix.py::test_control_the_same_rig_reaches_cloud_when_nothing_is_held",

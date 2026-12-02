@@ -63,7 +63,8 @@ Published source (`harness/router/`) only:
    environment is the durable switch** and the recommended one. The Arbiter follower never moves the
    published source out of an offline mode, whoever set it. `POST /mode`, `POST /strategy` and
    `/review on|off` need `X-Bifrost-Control` = `BIFROST_CONTROL_TOKEN` in both trees (503 when unset, 401
-   when wrong), and so do the Arbiter's `POST /mode` and its other writes.
+   when wrong), and so do the Arbiter's `POST /mode` and its other writes. The published source's
+   `POST /fleet/load` needs the token too when no `BIFROST_API_KEY_ADMIN` is set, and the admin key when one is.
    `POST /webhook/github` requires `GITHUB_WEBHOOK_SECRET` (503 when unset). `POST /airgap` ON stays
    open by design -- the safe direction, latched until restart.
 2. **The privacy filter is best-effort pattern matching**, with a published table of what it catches and a
@@ -156,6 +157,13 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models do not receive `think: false`.
 
 ## Fixes
 
+- **AUTOPILOT: a leg still running after its wave timed out kept running without the `local` hold.** The hold
+  was released when the graph returned, but a wave timeout shuts its executor down without waiting, so a late
+  leg's next escalation could reach a free cloud tier unrefused. The hold now lasts until the last leg of the
+  graph finishes or is cancelled (`test_rc14_n1_late_leg_after_hold_release`).
+- **`POST /fleet/load` (published source) answered any caller when no admin key was configured.** It loads a
+  model and rewrites `fleet_config.json`; it now needs `X-Bifrost-Control` in that case (503 when no token is
+  set). The portal's model-load button sends neither header, so it is refused until one is configured.
 - **Empty answers from reasoning models, with streaming only (native path).** An all-reasoning
   reply that stopped of its own accord now comes back as the answer with and without streaming,
   and not when it was cut off by the token limit.
@@ -203,7 +211,8 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models do not receive `think: false`.
   an unquoted value with a space in it after `:` (`password: two words`), a JWT cut off inside its payload, a
   literal after a reference in a fallback (`process.env.API_KEY || "..."`, `?? "..."`), an unquoted value
   followed by a remark (`password = value (old)`), and line numbering other than `cat -n` and the Read tool's
-  arrow. The README's "Known misses" is the full list, each pinned by a test. List such values in
+  arrow, a Kubernetes container env entry (`- name:` / `value:`), Windows `setx NAME value` and a .NET
+  `<add key="password" value="..."/>` element. The README's "Known misses" is the full list, each pinned by a test. List such values in
   `BIFROST_PRIVACY_TERMS` if they matter to you.
 - **Filter false positives:** an address on a domain it cannot tell from a real one
   (`foo@bar.baz`), a four-part version without an operator or `v`, container or cluster addresses,

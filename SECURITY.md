@@ -60,7 +60,7 @@ through is treated as a bug; an unclaimed one is added to the table or to its "K
 For data that must not leave your machine, rely on `X-Bifrost-Egress: local` or an offline mode,
 not on detection -- and for an offline mode that survives a restart, set `BIFROST_AIR_GAPPED=true` in the
 environment (`POST /mode` is memory-only). Set `BIFROST_CONTROL_TOKEN`: without it `POST /mode`,
-`POST /strategy` and `/review on|off` are closed (503) -- and so are the Arbiter's `POST /mode` and its
+`POST /strategy`, `/review on|off` and (published source, with no admin key set) `POST /fleet/load` are closed (503) -- and so are the Arbiter's `POST /mode` and its
 other writes (set the same token in the Arbiter's environment). `POST /webhook/github` needs
 `GITHUB_WEBHOOK_SECRET` (503 when unset).
 

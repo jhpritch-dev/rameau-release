@@ -273,11 +273,8 @@ in `245d1a9`, naming each face by family, and declaring that the faces are subse
   placeholders, and **their schemas are not documented.** The image does not read them; Compose
   mounts them, so they must exist as files. The published source (`harness/router/`) reads
   `fleet_config.json` for its tier mapping and re-reads it on mtime change.
-- **`docker/.env.example` must be read line by line before it is copied.** It was classified
-  into the release set on its filename alone, and a `.example` suffix is a convention, not a
-  promise.
-- **The planned `docs/` slot is empty.** The archive's `docs/` tree is excluded as internal, so
-  documentation there is new writing.
+- **`docs/` holds one record so far** (`docs/REMOTE-REFS-RECORD-2026-11-09.md`). The archive's `docs/` tree
+  is excluded as internal, so other documentation there is new writing.
 
 ## How to deploy the stack
 
@@ -393,7 +390,7 @@ Read this first; the rest of the section depends on it.
    source). What each one guarantees, on the paths listed under "Where the hold is tested":
    - **`X-Bifrost-Egress: local`** (any value other than exactly `cloud`): the request has no cloud tier in
      its cascade, its TWO_PASS review is not run, its AUTOPILOT legs (including `/ap` and `/autopilot` typed
-     in chat) refuse every cloud leg, it runs no web search, and no LangSmith / LangChain trace is uploaded
+     in chat) refuse every cloud leg, it runs no web search through the enrichment search or the tool loop (the explicit `GET`/`POST /search` and `POST /fetch` endpoints do not read the directive online -- do not call them with private text), and no LangSmith / LangChain trace is uploaded
      while its graph run is held -- whatever it contains.
    - **An offline mode, or air-gap** (`BIFROST_AIR_GAPPED=true`, published source): **no cloud tier and no
      outbound web request, on every path.** No cascade lists a cloud tier; the image's TWO_PASS never runs
@@ -427,7 +424,10 @@ Read this first; the rest of the section depends on it.
      token). The image's `/bifrost light|dual|heavy` (a profile label `/status` shows) needs the same token; in
      the published source it changes nothing. The Arbiter's mutating endpoints -- `POST /mode`, `POST`/`PATCH /board/tasks`, and the
      `/n8n/...` writes -- need the same header and the same `BIFROST_CONTROL_TOKEN` in the Arbiter's
-     environment (its `POST /mode` was open, and the router followed it).
+     environment (its `POST /mode` was open, and the router followed it). In the published source
+     `POST /fleet/load` (it loads a model and rewrites `fleet_config.json`) needs the same token when no
+     `BIFROST_API_KEY_ADMIN` is configured, and the admin key when one is; the portal's model-load button
+     sends neither header, so it is refused until the operator calls the endpoint with one.
    - **`POST /airgap` with `{"air_gapped": true}` is open on purpose**: it can only turn cloud OFF, the safe
      direction, and it latches until a restart. That also means any caller that can reach the router can stop
      its cloud tiers until a restart -- keep the router off untrusted networks. Clearing it needs the token,
@@ -463,7 +463,7 @@ analytics). There is no SMTP or Telegram client; the one notifier is the tool lo
 | ollama backends, the Arbiter, the KB, embeddings, the NPU classifier, n8n, warm-up, `bifrost_delegate`, `bifrost_shell`; also the Anthropic shim's call back into the router (`anthropic_adapter.py`), the Anthropic-native passthrough to an ollama host (`anthropic_passthrough.py`), the decomposer's model eviction (`autopilot_graph.py`), the subtask embeddings, AIO sandbox and KB calls (`subtask_graph.py`), RAG embeddings (`rag_inject_chromadb.py`, `embed_similarity.py`), the KB ingest pipeline (`harness/kb/pipeline.py`) and the image's routing-cache embeddings (`routing_cache_wiring.py`) | hosts you configure for your own fleet | not an egress path: these are your machines. Point them at a public host and it is one -- the offline mode does not police addresses |
 | `harness/router/.github/scripts/ai_review.py` | GitHub / a model API | a CI script; it is not part of the router |
 | a client not listed here (a new dependency, a plain socket) | any host | refused by the transport guard (both trees): offline, only loopback, the configured ollama / tier hosts and the router's own local services (KB, embed, Arbiter, broadcaster, MCP gateway) are reachable; `BIFROST_OFFLINE_ALLOW_HOSTS` adds hosts. The configured search engine is refused by host and port, also when it listens on loopback |
-| what the transport guard does not see | any host | unconnected UDP (`sendto` / `sendmsg`; a TCP send that names a destination, such as Linux `MSG_FASTOPEN`, is refused like a connect), a socket method captured before the guard installs or `_socket` used directly, `gethostbyname*` / `gethostbyaddr` / `getnameinfo`, and child processes. A review of both trees (2026-12-02) found one router path among these, and it is opt-in: `BIFROST_LOCAL_PYTEST=1` runs model-written code under `pytest` in a subprocess the guard does not cover. Leave it unset offline |
+| what the transport guard does not see | any host | unconnected UDP (`sendto` / `sendmsg`; a TCP send that names a destination, such as Linux `MSG_FASTOPEN`, is refused like a connect), a socket method captured before the guard installs or `_socket` used directly, `gethostbyname*` / `gethostbyaddr` / `getnameinfo`, and child processes. Offline, a `*.localhost` name is answered as loopback by the guard itself, without the resolver (rc14). A review of both trees (2026-12-02) found one router path among these, and it is opt-in: `BIFROST_LOCAL_PYTEST=1` runs model-written code under `pytest` in a subprocess the guard does not cover. Leave it unset offline |
 
 The GitHub webhook also **requires `GITHUB_WEBHOOK_SECRET`**: unset, it answers 503 and calls nothing (it used
 to skip the signature check, so any caller could make the router call GitHub).
@@ -673,7 +673,7 @@ what the JWT row excludes (pinned in `KNOWN_CELL_MISSES` of `test_rc12_generated
 follows a reference in a fallback expression (`process.env.API_KEY || "..."`, `token ?? "..."`), which reads as
 code; an UNQUOTED value followed by a remark on its line (`password = value (old)`), which reads as a call; and line
 numbering other than `cat -n`'s tab and the Read tool's arrow (`12: ENV API_TOKEN ...`) (pinned by
-`test_rc13_known_misses_pinned`). Put such values in `BIFROST_PRIVACY_TERMS` if they matter to you. **Known false positives**: an address on a domain
+`test_rc13_known_misses_pinned`); a Kubernetes container env entry (`- name: DB_PASSWORD` with `value: ...` on the next line), Windows `setx API_TOKEN ...` and a .NET `<add key="password" value="..."/>` element (pinned by `test_rc14_known_misses_pinned`). Put such values in `BIFROST_PRIVACY_TERMS` if they matter to you. **Known false positives**: an address on a domain
 the filter cannot tell from a real one (`foo@bar.baz`), a four-part version written without an
 operator or a `v`, container or cluster addresses (Docker's and Kubernetes' default ranges), which
 are private addresses, and a pagination cursor named like a token (`nextPageToken: "CAoQAA"`).
