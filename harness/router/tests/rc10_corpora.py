@@ -77,7 +77,7 @@ add("google ya29 in curl", "curl -H \"Authorization: Bearer %s\" https://www.goo
 add("jwt in cookie log", "2026-12-01T10:00:00Z INFO request ok session=%s user=42" % jwt, jwt)
 add("pem full", "here is the key file:\n" + pem + "\n", pem_body.split("\n")[3])
 add("pem truncated head -5", "$ head -6 ~/.ssh/id_ed25519\n" + pem_trunc + "\n", pem_body.split("\n")[2])
-add("postgres url in settings.py", "DATABASES_URL = 'postgresql://app:%s@db.prod.acme.io:5432/app'" % dbpw, dbpw)
+add("postgres url in settings.py", "DATABASES_URL = 'postgresql://app:%s@db.prod.acme.io:5432/app'" % dbpw, dbpw)  # rameau-scan: allow url-basic-auth -- synthetic test fixture (review 9)
 add("bearer header in httpie", "http GET api.acme.io/v1/users 'Authorization:Bearer %s'" % bearer, bearer)
 add("basic header raw http", "GET /admin HTTP/1.1\r\nHost: acme.io\r\nAuthorization: Basic %s\r\n\r\n" % basic, basic)
 add("db password in compose", "services:\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_USER: app\n      POSTGRES_PASSWORD: %s\n" % envpw, envpw)
@@ -96,7 +96,7 @@ add("java properties", "spring.datasource.password=%s\nspring.datasource.usernam
 add("dotnet appsettings conn string", json.dumps({"ConnectionStrings": {"Default": "Server=db;Database=app;User Id=sa;Password=%s;" % pw2}}, indent=2), pw2, False)
 add("twilio SK key", "TWILIO_KEY_SID=%s" % twilio, twilio, True)   # rc10: claimed (SECRET)
 add("Cookie header (known miss)", "Cookie: sessionid=%s" % cookie, cookie, False)
-add("pg url with @ in password", "DATABASE_URL=postgres://app:Pa@%s@db.acme.io/app" % pw2, pw2)
+add("pg url with @ in password", "DATABASE_URL=postgres://app:Pa@%s@db.acme.io/app" % pw2, pw2)  # rameau-scan: allow url-basic-auth -- synthetic test fixture (review 9)
 add("ruby hash api_key", "Stripe.api_key = ENV.fetch('X') || '%s'" % stripe, stripe)
 add("powershell env", "$env:OPENAI_API_KEY = \"%s\"" % oai, oai)
 add("python requests headers dict", "r = requests.get(url, headers={'X-Api-Key': '%s'})" % apikey_generic, apikey_generic)
@@ -265,11 +265,11 @@ PUNCT_CASES = [
     ("ini password CRLF", "[db]\r\npassword = %s\r\n" % S),
     ("ini colon CRLF", "[db]\r\npassword: %s\r\n" % S),
     ("toml", "[db]\npassword = \"%s\"\n" % S),
-    ("bearer with %", "Authorization: Bearer abc%%2F%s" % S),
-    ("bearer with :", "Authorization: Bearer abcdefgh:%s" % S),
+    ("bearer with %", "Authorization: Bearer abc%%2F%s" % S),  # rameau-scan: allow bearer-opaque -- synthetic test fixture (review 9)
+    ("bearer with :", "Authorization: Bearer abcdefgh:%s" % S),  # rameau-scan: allow bearer-opaque -- synthetic test fixture (review 9)
     ("basic CRLF tail", "Authorization: Basic %s\r\n" % "dXNlcjpRejl2TjJwTGs5UnQ0V21C"),
-    ("dburl pw with % enc", "postgres://app:Xy7%%40%s@db/x" % S),
-    ("dburl pw with :", "redis://default:Xy7:%s@cache:6379" % S),
+    ("dburl pw with % enc", "postgres://app:Xy7%%40%s@db/x" % S),  # rameau-scan: allow url-basic-auth -- synthetic test fixture (review 9)
+    ("dburl pw with :", "redis://default:Xy7:%s@cache:6379" % S),  # rameau-scan: allow url-basic-auth -- synthetic test fixture (review 9)
     ("pem CRLF", "-----BEGIN PRIV" "ATE KEY-----\r\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC%s\r\nAbCdEfGhIjKlMnOpQrStUvWxYz0123456789\r\n-----END PRIV" "ATE KEY-----\r\n" % S),
     ("pem trunc CRLF", "-----BEGIN PRIV" "ATE KEY-----\r\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC%s\r\nAbCdEfGhIjKlMnOpQrStUvWxYz0123456789\r\n" % S),
     ("hex secret CRLF", "secret: %s\r\n" % ("a1b2c3d4" * 8)),
@@ -289,9 +289,9 @@ CRLF_CASES = [
     ("k8s CRLF password", "kind: Secret\r\nstringData:\r\n  password: Zq7" "vN2pLk9Rt4WxQ81\r\n"),
     ("yaml nested CRLF", "db:\r\n  password: Zq7" "vN2pLk9Rt4WxQ81\r\n  host: x\r\n"),
     ("yaml nested LF", "db:\n  password: Zq7" "vN2pLk9Rt4WxQ81\n  host: x\n"),
-    ("pg @", "DATABASE_URL=postgres://app:Pa@Zq7" "vN2pLk9Rt4Wx@db.acme.io/app"),
-    ("pg # ", "DATABASE_URL=postgres://app:Zq7vN2p#Lk9Rt4Wx@db.acme.io/app"),
-    ("pg ?", "DATABASE_URL=postgres://app:Zq7vN2p?Lk9Rt4Wx@db.acme.io/app"),
+    ("pg @", "DATABASE_URL=postgres://app:Pa@Zq7" "vN2pLk9Rt4Wx@db.acme.io/app"),  # rameau-scan: allow url-basic-auth -- synthetic test fixture (review 9)
+    ("pg # ", "DATABASE_URL=postgres://app:Zq7vN2p#Lk9Rt4Wx@db.acme.io/app"),  # rameau-scan: allow url-basic-auth -- synthetic test fixture (review 9)
+    ("pg ?", "DATABASE_URL=postgres://app:Zq7vN2p?Lk9Rt4Wx@db.acme.io/app"),  # rameau-scan: allow url-basic-auth -- synthetic test fixture (review 9)
 ]
 
 

@@ -227,7 +227,7 @@ def test_punct_trailing_punctuation_is_not_masked(text):
 @pytest.mark.parametrize("pw", ["Pa@" + S, S + "@x", "a@b@" + S, "Xy7:" + S, "Xy7%40" + S, "Xy7#" + S, "Xy7?" + S])
 @pytest.mark.parametrize("scheme", ["postgres", "mysql", "redis", "mongodb+srv"])
 def test_dburl_password_with_at_masked_to_the_host(pw, scheme):
-    text = "DATABASE_URL=%s://app:%s@db.acme.io:5432/app" % (scheme, pw)
+    text = "DATABASE_URL=%s://app:%s@db.acme.io:5432/app" % (scheme, pw)  # rameau-scan: allow url-basic-auth -- synthetic test fixture (review 9)
     msgs = U(text)
     assert "DBURL" in pf.private_kinds(msgs)
     vis, _ = _visible(msgs, "0")
@@ -244,9 +244,9 @@ def test_dburl_ordinary_url_with_an_at_in_the_path_keeps_its_host():
 @pytest.mark.parametrize("text,kind", [
     ("DB_PASSWORD=__BIFROST_KEYVALUE_1__;" + S, "KEYVALUE"),
     ("x = __BIFROST_KEYVALUE_3__)" + S, "KEYVALUE"),
-    ("postgres://app:__BIFROST_DBURL_1__@" + S + "@db.acme.io/app", "DBURL"),
-    ("Authorization: Bearer __BIFROST_AUTHHEADER_1__:" + S, "AUTHHEADER"),
-    ("Authorization: Bearer __BIFROST_AUTHHEADER_1__%2F" + S, "AUTHHEADER"),
+    ("postgres://app:__BIFROST_DBURL_1__@" + S + "@db.acme.io/app", "DBURL"),  # rameau-scan: allow url-basic-auth -- synthetic test fixture (review 9)
+    ("Authorization: Bearer __BIFROST_AUTHHEADER_1__:" + S, "AUTHHEADER"),  # rameau-scan: allow bearer-opaque -- synthetic test fixture (review 9)
+    ("Authorization: Bearer __BIFROST_AUTHHEADER_1__%2F" + S, "AUTHHEADER"),  # rameau-scan: allow bearer-opaque -- synthetic test fixture (review 9)
 ])
 def test_remnant_leak_check_refuses_a_glued_remainder(text, kind):
     rep = egress_guard.outbound_leak_report(U(text), {})
@@ -257,7 +257,7 @@ def test_remnant_leak_check_refuses_a_glued_remainder(text, kind):
     "password=__BIFROST_KEYVALUE_1__,user=bob",
     "{\"password\": \"__BIFROST_KEYVALUE_1__\", \"description_of_field\": \"x\"}",
     "f(password=__BIFROST_KEYVALUE_1__), g(x)",
-    "postgres://app:__BIFROST_DBURL_1__@db.acme.io/app?mail=a@b.io",
+    "postgres://app:__BIFROST_DBURL_1__@db.acme.io/app?mail=a@b.io",  # rameau-scan: allow url-basic-auth -- synthetic test fixture (review 9)
     "cfg(token=__BIFROST_KEYVALUE_2__).encode(utf8encoding)",
 ])
 def test_remnant_controls_are_clean(text):
@@ -267,7 +267,7 @@ def test_remnant_controls_are_clean(text):
 
 
 @pytest.mark.parametrize("text", ["DB_PASSWORD=Xy7;" + S + "\nPORT=5432\n",
-                                  "DATABASE_URL=postgres://app:Pa@" + S + "@db.acme.io/app"])
+                                  "DATABASE_URL=postgres://app:Pa@" + S + "@db.acme.io/app"])  # rameau-scan: allow url-basic-auth -- synthetic test fixture (review 9)
 def test_punct_real_dispatch_under_each_override(depth_rig, monkeypatch, text):
     """Through the REAL dispatch_to_tier, under each documented override, the value is never sent in clear,
     and the request IS sent (fully masked, so the leak check passes) -- so the test can fail."""
@@ -378,7 +378,7 @@ def test_should_fix_controls_not_held(text):
     assert pf.private_kinds(U(text)) == []
 
 
-@pytest.mark.parametrize("text", ["Authorization: Bearer abc%2F" + S, "Authorization: Bearer abcdefgh:" + S,
+@pytest.mark.parametrize("text", ["Authorization: Bearer abc%2F" + S, "Authorization: Bearer abcdefgh:" + S,  # rameau-scan: allow bearer-opaque -- synthetic test fixture (review 9)
                                   "curl -H 'Authorization: Bearer abc%2F" + S + "'", "Bearer abcdefgh:" + S + S,
                                   "<password>\r\n  " + S + "\r\n</password>", "<password>\\n  " + S + "\\n</password>"])
 def test_should_fix_bearer_and_xml_masked_whole(text):
