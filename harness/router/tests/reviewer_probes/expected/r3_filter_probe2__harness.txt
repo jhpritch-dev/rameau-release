@@ -1,0 +1,13 @@
+exit=0
+env OPENAI_API_KEY sk-proj          -> ['KEYVALUE', 'SECRET']
+env DB_PASSWORD                     -> ['KEYVALUE']
+env POSTGRES_PASSWORD               -> ['KEYVALUE']
+env AWS_SECRET_ACCESS_KEY           -> []
+env MY_TOKEN                        -> ['KEYVALUE']
+plain password=                     -> ['KEYVALUE']
+client_secret                       -> ['KEYVALUE']
+yaml nested password                -> ['KEYVALUE']
+hyphen x-api-key header             -> ['KEYVALUE']
+Authorization Token                 -> ['AUTHHEADER', 'HEXSECRET']
+
+--- stderr (last line) ---

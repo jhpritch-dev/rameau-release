@@ -1,0 +1,13 @@
+exit=0
+'<host><rfc1918-literal></host>' ['PRIVIP']
+'<server><internal-dns-suffix></server>' ['INTERNALHOST']
+'<add key="Password" value="Hunter22x"/>' []
+"apiToken: 'Zq8Zq8Zq8Zq8'" ['KEYVALUE']
+'openaiApiKey=Zq8Zq8Zq8Zq8' ['KEYVALUE']
+'MYSQL_ROOT_PASSWORD=pw' ['KEYVALUE']
+'pin=1234' []
+"$env:DB_PASSWORD = 'Zq8Zq8Zq8Zq8'" ['KEYVALUE']
+'set PASSWORD=Zq8Zq8Zq8Zq8' ['KEYVALUE']
+'password: my dog' []
+
+--- stderr (last line) ---
