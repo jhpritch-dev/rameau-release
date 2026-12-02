@@ -60,10 +60,13 @@ through is treated as a bug; an unclaimed one is added to the table or to its "K
 For data that must never leave your machine, rely on `X-Bifrost-Egress: local` or an offline mode,
 not on detection -- and for an offline mode that survives a restart, set `BIFROST_AIR_GAPPED=true` in the
 environment (`POST /mode` is memory-only). Set `BIFROST_CONTROL_TOKEN`: without it `POST /mode`,
-`POST /strategy` and `/review on|off` are closed (503).
+`POST /strategy` and `/review on|off` are closed (503) -- and, from rc9, the Arbiter's `POST /mode` and its
+other writes too (set the same token in the Arbiter's environment). `POST /webhook/github` needs
+`GITHUB_WEBHOOK_SECRET` (503 when unset).
 
 ## What this project does not do
 
-- It does not phone home. There is no telemetry endpoint.
+- It does not phone home. There is no telemetry endpoint. Langfuse trace export runs only when you set
+  `LANGFUSE_HOST` and its keys, and never in an offline mode or under the air gap (rc9).
 - It does not require an outbound network path in its offline deployment profile.
 - It does not store request or response content beyond what its configured logging states.

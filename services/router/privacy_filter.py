@@ -176,6 +176,9 @@ def _strings(value, out, depth=0, cred_key=None):
         raise _Unreadable("nesting too deep")
     if isinstance(value, str):
         out.append(value)
+        view = _shapes.unescaped_view(value)         # rc9 (review 8, S1): `\/`, `\u0026` in JSONL / log lines
+        if view is not None:
+            out.append(view[0])
         dec = _shapes.json_container(value)          # rc8 (review 7, B2): a JSON string's contents too
         if dec is not None:
             _strings(dec, out, depth + 1)

@@ -295,8 +295,21 @@ def _render_section(name: str, content: list[str]) -> list[str]:
 # GitHub API helpers
 # ---------------------------------------------------------------------------
 
+def _offline() -> str | None:
+    """rc9 (review 8, B1): an offline mode / the air gap means no outbound request -- these two helpers ask too, so
+    a review already running when the mode changes makes no further call."""
+    try:
+        import offline_guard
+        return offline_guard.refusal()
+    except Exception:  # noqa: BLE001 -- cannot tell: fail closed
+        return "offline guard unavailable"
+
+
 def post_pr_comment(repo_full_name: str, pr_number: int, body: str) -> bool:
     """Post a comment to a GitHub PR. Returns True on success."""
+    if _offline():
+        log.warning("PR comment not posted: %s", _offline())
+        return False
     if not GITHUB_TOKEN:
         log.error("GITHUB_TOKEN not set — cannot post PR comment")
         return False
@@ -320,6 +333,9 @@ def post_pr_comment(repo_full_name: str, pr_number: int, body: str) -> bool:
 
 def fetch_pr_diff(repo_full_name: str, pr_number: int) -> str:
     """Fetch the unified diff for a PR from GitHub API."""
+    if _offline():
+        log.warning("PR diff not fetched: %s", _offline())
+        return ""
     if not GITHUB_TOKEN:
         log.error("GITHUB_TOKEN not set")
         return ""
@@ -347,8 +363,10 @@ def fetch_pr_diff(repo_full_name: str, pr_number: int) -> str:
 def verify_github_signature(payload: bytes, signature_header: str) -> bool:
     """Verify GitHub webhook HMAC-SHA256 signature."""
     if not GITHUB_WEBHOOK_SECRET:
-        log.warning("GITHUB_WEBHOOK_SECRET not set — skipping signature verification")
-        return True
+        # rc9 (review 8, B1): unset means REFUSE. It used to skip the check, so any caller could trigger the
+        # GitHub fetch and comment.
+        log.warning("GITHUB_WEBHOOK_SECRET not set -- webhook refused")
+        return False
 
     if not signature_header or not signature_header.startswith("sha256="):
         return False

@@ -704,9 +704,12 @@ async def _arbiter_mode_poll_loop() -> None:
             except ValueError:
                 log.warning(f"Arbiter reported unknown mode {confirmed!r}; keeping current")
                 continue
-            if (_mode_operator_offline and settings.current_mode in _OFFLINE_MODES
-                    and new_mode not in _OFFLINE_MODES):
-                continue                      # rc8: an operator's offline mode is never lifted by the poll
+            if settings.current_mode in _OFFLINE_MODES and new_mode not in _OFFLINE_MODES:
+                # rc9 (review 8, S5): the follower NEVER moves the router out of an offline mode -- whoever set it
+                # (POST /mode, the configured mode, an earlier Arbiter confirm). Lifting it takes an authenticated
+                # router POST /mode. rc8 kept only an operator's offline mode; an Arbiter-set one could be lifted
+                # by a tokenless Arbiter POST /mode.
+                continue
             if new_mode != settings.current_mode:
                 old = settings.current_mode
                 settings.current_mode = new_mode
@@ -768,8 +771,14 @@ async def lifespan(app: FastAPI):
             confirmed = arbiter_data.get("confirmed_mode", "")
             if confirmed and confirmed not in ("DEGRADED", ""):
                 try:
-                    settings.current_mode = OperatingMode(confirmed)
-                    log.info(f"  Mode from Arbiter: {confirmed}")
+                    _new = OperatingMode(confirmed)
+                    if settings.current_mode in _OFFLINE_MODES and _new not in _OFFLINE_MODES:
+                        # rc9 (review 8, S5): a configured offline mode is never lifted by the Arbiter at boot either
+                        log.info(f"  Mode from Arbiter: {confirmed} ignored -- configured mode "
+                                 f"{settings.current_mode.value} is offline")
+                    else:
+                        settings.current_mode = _new
+                        log.info(f"  Mode from Arbiter: {confirmed}")
                 except ValueError:
                     log.warning(f"  Unknown Arbiter mode '{confirmed}', keeping default")
     except Exception as _e:
@@ -2385,6 +2394,7 @@ async def chat_completions(request: Request):
             metrics,
             app.state.http_client,
             egress_hold=_cmd_hold,
+            control_ok=_control_ok(request.headers),     # rc9 (review 8, S6): /review on|off, as in the image
         )
         if cmd_result is not None:
             log.info(f"COMMAND: {user_prompt.split()[0]}")
@@ -4723,6 +4733,12 @@ if not _CONTROL_TOKEN:
     )
 
 
+def _control_ok(headers) -> bool:
+    """rc9: True when `headers` carry the right X-Bifrost-Control token (no logging -- for chat commands)."""
+    supplied = (headers.get("X-Bifrost-Control", "") if headers is not None else "") or ""
+    return bool(_CONTROL_TOKEN) and bool(supplied) and _hmac.compare_digest(supplied, _CONTROL_TOKEN)
+
+
 def _require_control(request: Request):
     """Return None when the caller may mutate router state, else the JSONResponse to send.
 
@@ -4939,6 +4955,20 @@ async def set_mode(request: Request):
 @app.post("/webhook/github")
 async def github_webhook(request: Request):
     import asyncio as _asyncio
+    import pr_review as _pr
+
+    # rc9 (review 8, B1): the review fetches the PR diff from api.github.com and posts a comment back -- two
+    # outbound web requests. An offline mode or the air gap means no outbound request on any path, so the
+    # webhook refuses before reading anything (403 OFFLINE_NO_OUTBOUND).
+    _off = offline_guard.refusal()
+    if _off:
+        log.warning("GitHub webhook refused: %s", _off)
+        return JSONResponse(status_code=403, content={"error": _off, "code": "OFFLINE_NO_OUTBOUND"})
+    # rc9 (review 8, B1): the webhook REQUIRES GITHUB_WEBHOOK_SECRET. Unset, it used to skip the signature check,
+    # so any caller could make the router call GitHub. 503 = not configured (not "wrong signature").
+    if not _pr.GITHUB_WEBHOOK_SECRET:
+        log.warning("GitHub webhook refused: GITHUB_WEBHOOK_SECRET is not set")
+        return JSONResponse(status_code=503, content={"error": "webhook disabled: GITHUB_WEBHOOK_SECRET is not set"})
 
     payload_bytes = await request.body()
     sig_header    = request.headers.get("X-Hub-Signature-256", "")

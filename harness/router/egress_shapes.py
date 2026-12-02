@@ -48,6 +48,7 @@ SECRET = re.compile(
     r"|sk-or-v1-[A-Fa-f0-9]{32,}"                        # OpenRouter (rc6)
     r"|npm_[A-Za-z0-9]{30,}"                             # npm access token (rc6)
     r"|ya29\.[A-Za-z0-9_\-]{20,}"                        # Google OAuth access token (rc6)
+    r"|SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43,}"      # SendGrid (rc9, review 8, S4)
     r")" + _TOKEN_END)
 
 # `Authorization: Basic|Bearer|Token <credential>` -- a pasted request header.
@@ -56,14 +57,38 @@ SECRET = re.compile(
 #   req.Header.Set("Authorization", "Basic ...")  { 'Authorization': 'Basic ...' }  (and Proxy-Authorization)
 AUTHHEADER = re.compile(r"(?i)(?:" + _ESC_BEFORE + r"|(?<![A-Za-z0-9_]))(?:proxy-)?authorization"
                         r"\\?[\"']?\]?[ \t]*(?:=>|[:=,])[ \t]*\\?[\"']?(?:basic|bearer|token)[ \t]+"
-                        r"(?P<cred>(?!__BIFROST_)[A-Za-z0-9._~+/=\-]{8,})")
+                        r"(?P<cred>(?!__BIFROST_)(?:[A-Za-z0-9._~+/=\-]|\\/){8,})")
 _AUTH_VALUE = re.compile(r"(?i)^(?:basic|bearer|token)[ \t]+(?P<cred>[A-Za-z0-9._~+/=\-]{8,})$")
 # A bare `Bearer <token>` (no header name), as the router has always masked it.
-BEARER = re.compile(r"(?i)\bbearer\s+(?!__BIFROST_)[A-Za-z0-9._\-]{16,}")
+# rc9 (review 8, B3): the token charset is base64's too -- `+`, `/`, `=` -- and a JSON-escaped `\/`. Before rc9
+# it stopped at the first `/` or `+`, so `Bearer AbCd.../QrSt...+45==` was masked up to the `/` and the rest
+# went out in clear. The AUTHHEADER credential above takes `\/` for the same reason.
+BEARER = re.compile(r"(?i)\bbearer\s+(?!__BIFROST_)(?:[A-Za-z0-9._~+/=\-]|\\/){16,}")
+
+
+def bearer_is_credential(m: re.Match) -> bool:
+    """rc9: `Bearer token/credential` is prose (lower-case words joined by `/`), not a token."""
+    tok = re.sub(r"(?i)^bearer\s+", "", m.group(0))
+    if "\n" in m.group(0) and ("=" in tok or "__BIFROST_" in tok):
+        return False      # `TOKEN_TYPE=bearer` then the NEXT line `KEY=...`: an assignment, not a token
+    return not re.fullmatch(r"[a-z]+(?:(?:\\?/|[+.\-])[a-z]+)+", tok)
+
+
 # A private key block -- PEM (RSA, EC, OPENSSH, PKCS#8, ENCRYPTED) or PGP. The mask takes the whole
 # block, to its END line when it has one.
+# rc9 (review 8, B2): with NO END line (a truncated file read, `head id_rsa`) the mask used to take only the
+# BEGIN line and the key body went out. Now it takes the BEGIN line and every line after it that is part of
+# a key body: base64 (`[A-Za-z0-9+/=]`), a PEM header (`Proc-Type: ...`, `DEK-Info: ...`) or blank, joined by a
+# real line break or an escaped one (`\n`, `\r\n`, inside JSON). It stops at the first other line.
+_PEM_NL = r"(?:\r?\n|\\r\\n|\\n)"
 PEM = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
-                 r"(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)?")
+                 r"(?:[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
+                 r"|(?:" + _PEM_NL + r"[ \t]*(?:[A-Z][A-Za-z\-]*:[^\r\n\\]*|[A-Za-z0-9+/=]+)?)*)")
+# rc9 (review 8, B2/B3): what a mask left GLUED to its placeholder is still a credential -- a key body after a
+# PEM placeholder, or base64 after a BEARER / AUTHHEADER placeholder. The leak check reads these as residue
+# (egress_guard.outbound_leak_report), so a narrower mask is refused rather than sent.
+MASK_REMNANT = re.compile(r"__BIFROST_(?:BEARER|AUTHHEADER)_\d+__(?:\\?/|[+=])"
+                          r"|__BIFROST_PEM_\d+__" + _PEM_NL + r"[ \t]*[A-Za-z0-9+/]{16,}")
 # rc8 (review 7, S4): a Slack incoming-webhook URL -- the path IS the credential.
 SLACKHOOK = re.compile(r"https?://hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9_/\-]{20,}")
 # rc8 (review 7, S4): a base64-encoded PEM private key (kubeconfig client-key-data, a k8s Secret's tls.key,
@@ -229,6 +254,9 @@ def _literal_is_credential(key: str, val: str, quoted) -> bool:
         return False          # sk-xxxxxxxx: a provider prefix over a masked run is a placeholder (rc6)
     if _DOC_EXAMPLE.search(val):
         return False          # AWS's documented example keys (rc7)
+    if val == key or (re.fullmatch(r"[A-Z][A-Z0-9_]*", val.rsplit("/", 1)[-1])
+                      and val.rsplit("/", 1)[-1].lower() == key.lstrip("_").lower()):
+        return False          # SET_TOKEN = 'SET_TOKEN', 'auth/SET_TOKEN': a constant named after itself (rc9, S7)
     if words_are_auth(key) and not _AUTH_BLOB.match(val):
         return False          # `auth:` is a credential only as a base64 blob (Docker config.json, rc7)
     if quoted != "'" and val.startswith(("$(", "`")):
@@ -387,9 +415,19 @@ def sqlpass_is_credential(m: re.Match) -> bool:
     return _literal_is_credential("password", val, quoted)
 
 
+# rc9 (review 8, S2): the Postgres / MySQL role forms. `CREATE ROLE app WITH LOGIN PASSWORD '...'`, `CREATE USER x
+# WITH SUPERUSER PASSWORD '...'`, `ALTER USER x PASSWORD '...'`, `ALTER ROLE x ENCRYPTED PASSWORD '...'` -- the
+# PASSWORD keyword anywhere in a CREATE/ALTER ROLE|USER|LOGIN statement (also inside `psql -c "..."`) -- and MySQL's
+# `SET PASSWORD [FOR user] = '...'` (optionally `PASSWORD('...')`). The value must be a quoted literal: `PASSWORD
+# NULL`, `PASSWORD $1` and psql's `:'pw'` are not credentials.
+SQLROLE = re.compile(r"(?i)\b(?:create|alter)\s+(?:role|user|login)\s[^;\r\n]*?\b(?:(?:un)?encrypted\s+)?password"
+                     r"\s*=?\s*(?P<val>'[^'\r\n]*'|\"[^\"\r\n]*\")")
+SETPASS = re.compile(r"(?i)\bset\s+password\b[^=;\r\n]*=\s*(?:password\s*\(\s*)?(?P<val>'[^'\r\n]*'|\"[^\"\r\n]*\")")
+
+
 # ---- provider placeholders --------------------------------------------------------------------------
 _SECRET_PREFIX = re.compile(r"^(?:sk-(?:ant-(?:api\d+-)?|proj-|svcacct-|admin-|None-|or-v1-)?|github_pat_"
-                            r"|gh[pousr]_|glpat-|AIza|hf_|(?:sk|rk)_(?:live|test)_|xox[abprs]-|AKIA|ASIA|npm_|ya29\.)")
+                            r"|gh[pousr]_|glpat-|AIza|hf_|(?:sk|rk)_(?:live|test)_|xox[abprs]-|AKIA|ASIA|npm_|ya29\.|SG\.)")
 
 
 def secret_is_credential(m: re.Match) -> bool:
@@ -442,6 +480,8 @@ SCHEMA_LITERAL_KEYS = frozenset({"default", "example", "examples", "const"})
 def pair_is_credential(key, value) -> bool:
     """True if the dict entry key -> value is a credential: a credential-named key with a LITERAL string
     value (a JSON string is a literal, so the code rules that apply to unquoted text do not apply)."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        value = str(value)    # rc9 (review 8, S3): {"password": 84729163} -- a number is a literal too (never a bool)
     if not isinstance(key, str) or not isinstance(value, str):
         return False
     if key.strip().lower() in ("authorization", "proxy-authorization"):
@@ -457,6 +497,8 @@ def pair_text(key, value) -> str | None:
     not a credential. The line names the key only: `KEY="..."` with quotes and line breaks removed."""
     if not pair_is_credential(key, value):
         return None
+    if isinstance(value, int):
+        value = str(value)
     if key.strip().lower() in ("authorization", "proxy-authorization"):
         return "Authorization: " + re.sub(r"[\"\r\n\\]", " ", value.strip())   # AUTHHEADER reads it (rc8)
     skey = re.sub(r"[^A-Za-z0-9_.\-]", "_", key).lstrip("_.-") or "password"
@@ -486,6 +528,44 @@ def credential_key(key) -> bool:
     return isinstance(key, str) and bool(key.lstrip("_")) and _key_is_credential(key.lstrip("_"))
 
 
+# ---- rc9 (review 8, S1): JSON string escapes in text that is not ONE JSON value ----------------------------
+# A JSONL log, or a log line with a prefix (`time=... msg={...}`), is not decoded by json_container, so its
+# escapes hid what they spell: `\/` (PHP's json_encode) turned `postgres://` into `postgres:\/\/`, and Go's
+# encoding/json writes `&` and `=` as `\u0026` and `\u003d`, so a query parameter or a URL key no longer read as one.
+# Every walker scans an UNESCAPED VIEW of such text as well (`\/` -> `/`, `\uXXXX` -> the character, except a
+# quote, a backslash or a control character), and the mask maps a view match back onto the original text.
+_JSON_ESC = re.compile(r"\\/|\\u([0-9A-Fa-f]{4})")
+
+
+def unescaped_view(text):
+    """(view, starts, ends) when `text` carries a `\\/` or `\\uXXXX` escape, else None. view[i] came from
+    text[starts[i]:ends[i]], so a view span (a, b) is the original span (starts[a], ends[b - 1])."""
+    if not isinstance(text, str) or ("\\/" not in text and "\\u" not in text):
+        return None
+    out, starts, ends, pos = [], [], [], 0
+    for m in _JSON_ESC.finditer(text):
+        a, b = m.start(), m.end()
+        if m.group(1):
+            ch = chr(int(m.group(1), 16))
+            if ch in "\"\\" or not ch.isprintable():
+                continue
+        else:
+            ch = "/"
+        out.append(text[pos:a])
+        starts.extend(range(pos, a))
+        ends.extend(range(pos + 1, a + 1))
+        out.append(ch)
+        starts.append(a)
+        ends.append(b)
+        pos = b
+    if pos == 0:
+        return None
+    out.append(text[pos:])
+    starts.extend(range(pos, len(text)))
+    ends.extend(range(pos + 1, len(text) + 1))
+    return "".join(out), starts, ends
+
+
 # Order matters for the MASK: the most specific shapes claim their text first (rc7: every shape is decided
 # against the original text, and a later shape never claims text an earlier one already claimed).
 CREDENTIAL_SHAPES: list[tuple[str, re.Pattern, str | None, object]] = [
@@ -494,7 +574,7 @@ CREDENTIAL_SHAPES: list[tuple[str, re.Pattern, str | None, object]] = [
     ("SECRET", SECRET, None, secret_is_credential),
     ("SECRET", SLACKHOOK, None, None),                    # rc8: Slack webhook URL
     ("AUTHHEADER", AUTHHEADER, "cred", None),
-    ("BEARER", BEARER, None, None),
+    ("BEARER", BEARER, None, bearer_is_credential),   # rc9: prose `Bearer token/credential` is not one
     ("DBURL", DBURL, "pw", _dburl_is_credential),
     ("JWT", JWT, None, None),
     ("KEYVALUE", PASSPHRASE, "val", passphrase_is_credential),
@@ -508,6 +588,8 @@ CREDENTIAL_SHAPES: list[tuple[str, re.Pattern, str | None, object]] = [
     ("KEYVALUE", XMLCRED, "val", xmlcred_is_credential),
     ("KEYVALUE", PHPDEFINE, "val", phpdefine_is_credential),
     ("KEYVALUE", SQLPASS, "val", sqlpass_is_credential),
+    ("KEYVALUE", SQLROLE, "val", sqlpass_is_credential),  # rc9: CREATE/ALTER ROLE|USER ... PASSWORD '...'
+    ("KEYVALUE", SETPASS, "val", sqlpass_is_credential),  # rc9: MySQL SET PASSWORD ... = '...'
 ]
 
 CREDENTIAL_KINDS = frozenset(k for k, _, _, _ in CREDENTIAL_SHAPES)

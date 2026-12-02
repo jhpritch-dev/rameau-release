@@ -12,6 +12,7 @@ import nest_asyncio
 nest_asyncio.apply()
 import hashlib
 import threading
+import types
 import uuid
 import re as _re   # module-level: _extract_reasoning + verify helpers call _re.* (was only a local import at one call site -> NameError elsewhere)
 import logging
@@ -350,6 +351,29 @@ def graph_hold(graph_id: str | None) -> str | None:
         return _EGRESS_HELD_GRAPHS.get(graph_id)
 
 
+def _is_cloud_leg_tier(tier) -> bool:
+    """rc9 (review 8, Low): the same cloud predicate as every other gate (main._cloud_tier): a `3-*` tier, a tier
+    flagged escalation_only, or one fleet_config places on `machine: cloud` / a hosted backend type -- not a fixed
+    list. Before rc9 only _OPENROUTER_FREE_TIERS and _CLOUD_TIERS were refused here."""
+    if tier in _OPENROUTER_FREE_TIERS or tier in _CLOUD_TIERS:
+        return True
+    tv = getattr(tier, "value", tier)
+    if not isinstance(tv, str):
+        return False
+    if egress_guard.is_cloud_tier_value(tv):
+        return True
+    try:
+        from config import _load_fleet_config
+        for row in _load_fleet_config().get("tiers", []):
+            if row.get("tier") == tv:
+                return bool(row.get("escalation_only")) or (
+                    str(row.get("machine", "")).strip().lower() == "cloud"
+                    or str(row.get("type", "")).strip().lower() in ("anthropic", "openrouter", "gemini"))
+    except Exception:  # noqa: BLE001 -- cannot read the config: the name rule above already answered
+        return False
+    return False
+
+
 def cloud_leg_refusal(tier, messages, graph_id: str | None = None) -> str | None:
     """Why a cloud leg may not be sent, or None. v1.1-rc4 (review 3, S3): the single check both leg paths
     call -- _call_tier and the tool-loop branch in the leg executor. `tier` is a Tier or a tier string.
@@ -360,10 +384,11 @@ def cloud_leg_refusal(tier, messages, graph_id: str | None = None) -> str | None
         if t is None:
             try:
                 t = Tier(tier)
-            except Exception:  # noqa: BLE001 -- an unknown tier is not a cloud tier here
-                return None
-        if t not in _OPENROUTER_FREE_TIERS and t not in _CLOUD_TIERS:
+            except Exception:  # noqa: BLE001
+                t = None
+        if not _is_cloud_leg_tier(t if t is not None else tier):
             return None
+        t = t if t is not None else types.SimpleNamespace(value=str(tier))
         if airgap.air_gapped():
             log.warning("AIR_GAPPED_BLOCK: path=autopilot leg on %s refused (air-gapped)", t.value)
             return "air_gapped"

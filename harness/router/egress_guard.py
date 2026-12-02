@@ -186,6 +186,24 @@ def sanitize_outbound(text: str, kinds: frozenset[str] | None = None) -> tuple[s
             if a < 0 or b <= a or any(a < cb and ca < b for ca, cb, _ in claimed):
                 continue
             claimed.append((a, b, repl(_Span(text[a:b]))))
+    # rc9 (review 8, S1): the same shapes over an UNESCAPED VIEW of text that carries JSON string escapes (`\/`,
+    # `\u0026`) but is not one JSON value -- a JSONL log, a prefixed log line. A view match is mapped back onto the
+    # original text, which is what gets masked; a span an original-text match already claimed is skipped.
+    view = egress_shapes.unescaped_view(text)
+    if view is not None:
+        vtext, vstarts, vends = view
+        for kind, pat, group, pred in _PATTERNS:
+            if kinds is not None and kind not in kinds:
+                continue
+            repl = _make_repl(kind)
+            for m in egress_shapes.qualifying_matches(pat, pred, vtext):
+                va, vb = (m.span(group) if group is not None else m.span())
+                if va < 0 or vb <= va:
+                    continue
+                a, b = vstarts[va], vends[vb - 1]
+                if any(a < cb and ca < b for ca, cb, _ in claimed):
+                    continue
+                claimed.append((a, b, repl(_Span(text[a:b]))))
     if not claimed:
         return text, mapping
     out, last = [], 0
@@ -301,7 +319,8 @@ def _pair_masker(mapping: dict[str, str], count: list):
     count[0] counts every value masked."""
     seen: dict[str, str] = {}
 
-    def _p(v: str) -> str:
+    def _p(v) -> str:
+        v = str(v)            # rc9 (review 8, S3): a numeric credential is masked as text
         count[0] += 1
         if v in seen:
             return seen[v]
@@ -430,6 +449,13 @@ def outbound_leak_report(messages: list[dict], mapping: dict[str, str], tools=No
     residual: dict[str, int] = {}
     seen: set[str] = set()
     for text in strings:
+        # rc9 (review 8, B2/B3): credential text left GLUED to a placeholder (a key body after a PEM placeholder,
+        # base64 after a BEARER one) is residue -- the leak check refuses it instead of reading it as clean.
+        for rm in egress_shapes.MASK_REMNANT.finditer(text):
+            kind = "PEM" if "_PEM_" in rm.group(0) else "BEARER"
+            if rm.group(0) not in seen:
+                seen.add(rm.group(0))
+                residual[kind] = residual.get(kind, 0) + 1
         _, rmap = sanitize_outbound(text, kinds=_SECRET_KINDS)
         for ph, orig in rmap.items():
             if orig in seen:

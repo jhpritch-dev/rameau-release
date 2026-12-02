@@ -52,12 +52,15 @@ Published source (`harness/router/`) only:
    source): a request held by the directive, or any request in an offline mode, has no cloud tier on the
    tested paths, whatever it contains; `/ap` and `/autopilot` in chat carry the request's hold (rc8). An
    offline mode or air-gap also means **no outbound web request on any path** (rc8): no web search
-   enrichment, `content_fetch`, `/search`, `/fetch` or tool-loop `web_search`, and the image's TWO_PASS
-   never runs its cloud review. `POST /mode` is memory-only; **`BIFROST_AIR_GAPPED=true` in the
-   environment is the durable switch** and the recommended one. An offline mode set with `POST /mode` is
-   never lifted by the Arbiter follower in the published source (rc8). `POST /mode`, `POST /strategy` and
+   enrichment, `content_fetch`, `/search`, `/fetch` or tool-loop `web_search`, no GitHub webhook PR fetch
+   or comment and no Langfuse trace export (rc9), and the image's TWO_PASS never runs its cloud review. The
+   README lists every outbound client and what an offline mode does with it. `POST /mode` is memory-only; **`BIFROST_AIR_GAPPED=true` in the
+   environment is the durable switch** and the recommended one. The Arbiter follower never moves the
+   published source out of an offline mode, whoever set it (rc9). `POST /mode`, `POST /strategy` and
    `/review on|off` need `X-Bifrost-Control` = `BIFROST_CONTROL_TOKEN` in both trees (503 when unset, 401
-   when wrong; the image from rc8).
+   when wrong; the image from rc8), and so do the Arbiter's `POST /mode` and its other writes (rc9).
+   `POST /webhook/github` requires `GITHUB_WEBHOOK_SECRET` (503 when unset, rc9). `POST /airgap` ON stays
+   open by design -- the safe direction, latched until restart.
 2. **The privacy filter is best-effort pattern matching**, with a published table of what it catches and a
    list of known misses. It cannot promise to recognise every credential format.
 3. **The leak check is a second detection layer, not a guarantee.**
@@ -182,8 +185,9 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models never receive `think: false`.
   full-width character inside it, a connection-URL password containing `/`, a short flag
   (`mysql -p...`), a credential in a sentence with no assignment, a YAML block scalar
   (`password: |`), PowerShell `ConvertTo-SecureString "..."`, a Java-style setter, a Python tuple, a
-  `Cookie:` header, a non-base64 Docker `"auth"`, a credential split across two content parts, and
-  `.netrc` lines with no `machine` line. List such values in
+  `Cookie:` header, a non-base64 Docker `"auth"`, a credential split across two content parts,
+  `.netrc` lines with no `machine` line, and (rc9) a CSV or markdown-table column, a YAML anchor value,
+  `redis-cli -a` and an htpasswd bcrypt line. List such values in
   `BIFROST_PRIVACY_TERMS` if they matter to you.
 - **Filter false positives:** an address on a domain it cannot tell from a real one
   (`foo@bar.baz`), a four-part version without an operator or `v`, container or cluster addresses,
@@ -193,8 +197,8 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models never receive `think: false`.
 
 ## Verification
 
-This is the seventh release candidate. Six independent reviews ran against the earlier
-candidates (PR #26, and PR #27 five times); every finding they raised is fixed or documented here, and
+This is the ninth release candidate (rc9). Eight independent reviews ran against the earlier
+candidates (PR #26, and PR #27 seven times); every finding they raised is fixed or documented here, and
 PR #27's description maps each one to its fix and test. Each new behaviour has a control test that
 must come out the other way. The matrix test drives every strategy × every way of addressing a
 tier (now including the A2A endpoint) × with and without tools × held private prompt and `local`
@@ -204,7 +208,9 @@ and — when let out by an explicit override — masked, value by value, at the 
 Credential detection is held to a false-positive budget -- 114 ordinary developer snippets, plus 85
 written by the sixth reviewer, must pass with no hold and no mask change -- and to true-positive sets
 (rc6's 21 and the reviewer's 26 realistic leaks, including docker-compose and Kubernetes YAML and
-object-form tool calls) that must all hold and be fully masked. A payload nested deeper than the scanners read is refused, tested from depth 28 to 40 under
+object-form tool calls) that must all hold and be fully masked. rc9 adds the eighth reviewer's corpora: 79
+ordinary snippets (no hold, no mask change, no refusal) and 67 realistic leaks in six contexts each (every
+claimed one held and never sent in clear). A payload nested deeper than the scanners read is refused, tested from depth 28 to 40 under
 every override. A maintainer-only deny-list gate (`tools/scan_denylist.py`) runs in the pre-push hook
 and in CI.
 The test suite refuses any connection to a local or LAN service, so it cannot reach a real model
