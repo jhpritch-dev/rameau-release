@@ -83,12 +83,19 @@ def test_offline_localhost_subdomain_answers_loopback_without_dns(offline):
 
 
 def test_online_localhost_subdomain_is_not_rewritten(offline, monkeypatch):
-    # online the guard stays out of the way: the name goes to the normal resolution path (here the test netguard,
-    # which refuses loopback names -- proof the rewrite did not happen)
+    # Online the guard stays out of the way: the local answer is built only offline. Observed directly (the builder
+    # is called or not), so the result does not depend on how this platform's resolver treats *.localhost.
+    calls = []
+    real = tg._loopback_addrinfo
+    monkeypatch.setattr(tg, "_loopback_addrinfo", lambda *a, **k: calls.append(a) or real(*a, **k))
+    socket.getaddrinfo("rc14-offline.localhost", 80, socket.AF_INET, socket.SOCK_STREAM)
+    assert len(calls) == 1, "control: offline, the guard answers the name itself"
     offline["offline"] = False
-    with pytest.raises(Exception) as e:
+    try:
         socket.getaddrinfo("rc14-online.localhost", 80, socket.AF_INET, socket.SOCK_STREAM)
-    assert "netguard" in repr(e.value) or isinstance(e.value, OSError), repr(e.value)
+    except Exception:  # noqa: BLE001 -- the platform resolver (or the test netguard) may refuse it; either is fine
+        pass
+    assert len(calls) == 1, "online, the guard must not answer *.localhost itself"
 
 
 def test_loopback_addrinfo_shapes():
