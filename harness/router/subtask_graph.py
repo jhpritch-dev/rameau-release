@@ -339,6 +339,10 @@ _EGRESS_HELD_LOCK = threading.Lock()
 def hold_graph_local(graph_id: str, reason: str) -> None:
     with _EGRESS_HELD_LOCK:
         _EGRESS_HELD_GRAPHS[graph_id] = reason
+        # rc15 (N1 review, F3): holds are counted per graph id, so a second hold on an id whose earlier
+        # release is still pending cancels that pending release instead of being dropped by its last leg.
+        _HOLD_REFS[graph_id] = _HOLD_REFS.get(graph_id, 0) + 1
+        _RELEASE_PENDING.discard(graph_id)
     _offline_guard.tracing_blocked()     # rc13 (review A, F1): tracing off before the held graph runs
 
 
@@ -347,6 +351,7 @@ def hold_graph_local(graph_id: str, reason: str) -> None:
 # while legs are still in flight is deferred until the last one finishes or is cancelled.
 _HELD_LEGS: dict[str, int] = {}
 _RELEASE_PENDING: set[str] = set()
+_HOLD_REFS: dict[str, int] = {}   # rc15 (F3): outstanding hold_graph_local calls per graph id
 
 
 def leg_enter(graph_id: str | None) -> None:
@@ -372,8 +377,9 @@ def leg_exit(graph_id: str | None) -> None:
             _HELD_LEGS[graph_id] = n
         else:
             _HELD_LEGS.pop(graph_id, None)
-            if graph_id in _RELEASE_PENDING:
+            if graph_id in _RELEASE_PENDING and _HOLD_REFS.get(graph_id, 0) <= 0:
                 _RELEASE_PENDING.discard(graph_id)
+                _HOLD_REFS.pop(graph_id, None)
                 _EGRESS_HELD_GRAPHS.pop(graph_id, None)
                 released = True
     if released:
@@ -382,6 +388,11 @@ def leg_exit(graph_id: str | None) -> None:
 
 def release_graph_hold(graph_id: str) -> None:
     with _EGRESS_HELD_LOCK:
+        refs = _HOLD_REFS.get(graph_id, 0) - 1
+        if refs > 0:
+            _HOLD_REFS[graph_id] = refs      # rc15 (F3): another hold on this id is still outstanding
+            return
+        _HOLD_REFS.pop(graph_id, None)
         if _HELD_LEGS.get(graph_id, 0) > 0:
             _RELEASE_PENDING.add(graph_id)   # legs still running: the last leg_exit releases it
             log.warning("EGRESS_HOLD: graph %s returned with %d leg(s) still running; hold kept until they finish",

@@ -3572,8 +3572,15 @@ def fan_out_node(state: AutopilotState) -> dict:
         import subtask_graph as _fo_sg
         futures = {}
         for sid in ready:
+            # rc15 (N1 review, F1): build the spec BEFORE counting the leg, and undo the count if submit
+            # raises -- a count with no future behind it would defer the release forever.
+            _spec = _with_dep_context(subtasks[sid], completed)
             _fo_sg.leg_enter(_graph_id)
-            _fut = executor.submit(_run_subtask_with_semaphore, _with_dep_context(subtasks[sid], completed))
+            try:
+                _fut = executor.submit(_run_subtask_with_semaphore, _spec)
+            except BaseException:
+                _fo_sg.leg_exit(_graph_id)
+                raise
             _fut.add_done_callback(lambda _f, _g=_graph_id: _fo_sg.leg_exit(_g))
             futures[_fut] = sid
         try:

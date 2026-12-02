@@ -119,10 +119,23 @@ def test_no_cloud_leg_after_a_held_graph_returns(monkeypatch):
 def test_control_hold_kept_refuses_every_late_leg(monkeypatch):
     """Control: with the release suppressed, the same late legs are all refused -- so any cloud call
     in the test above comes from the release timing, not from the leg path."""
+    import subtask_graph as sg
     ag, events = _setup(monkeypatch, release_noop=True)
-    _run(ag, events)
-    assert events["cloud"] == []
-    assert len(events["refused"]) >= 1
+    try:
+        _run(ag, events)
+        assert events["cloud"] == []
+        assert len(events["refused"]) >= 1
+    finally:
+        # rc15: this control never releases its hold by design; drop it so it cannot leak into later tests
+        # (a leaked hold keeps the global hold probe True, and tracing blocked, for the rest of the session)
+        gid = events.get("gid")
+        if gid:
+            with sg._EGRESS_HELD_LOCK:
+                sg._EGRESS_HELD_GRAPHS.pop(gid, None)
+                sg._HELD_LEGS.pop(gid, None)
+                sg._RELEASE_PENDING.discard(gid)
+                getattr(sg, "_HOLD_REFS", {}).pop(gid, None)
+            sg._offline_guard.tracing_blocked()
 
 
 def test_control_recorder_sees_a_cloud_call(monkeypatch):

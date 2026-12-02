@@ -150,18 +150,36 @@ def _is_localhost_subdomain(h) -> bool:
 def _loopback_addrinfo(port, family=0, type=0, proto=0, flags=0):
     """rc14 (N4): the getaddrinfo answer for a `*.localhost` name, built locally: ::1 when IPv6 is asked for,
     127.0.0.1 otherwise. No resolver, hosts file or network is consulted."""
-    try:
-        port = int(port) if port is not None else 0
-    except (TypeError, ValueError):
-        port = 0
     socktypes = [type] if type else [socket.SOCK_STREAM, socket.SOCK_DGRAM]
     out = []
     for st in socktypes:
+        p = _service_port(port, st)
         if family == socket.AF_INET6:
-            out.append((socket.AF_INET6, st, proto, "", ("::1", port, 0, 0)))
+            out.append((socket.AF_INET6, st, proto, "", ("::1", p, 0, 0)))
         else:
-            out.append((socket.AF_INET, st, proto, "", ("127.0.0.1", port)))
+            out.append((socket.AF_INET, st, proto, "", ("127.0.0.1", p)))
     return out
+
+
+def _service_port(port, socktype) -> int:
+    """rc15 (N1 review, F2): the numeric port for a getaddrinfo `port` argument, as getaddrinfo would give it:
+    None -> 0, a number or numeric string -> itself, a service name ("http") -> its number from the local
+    services database (getservbyname; no resolver). An unknown name raises gaierror, as getaddrinfo does."""
+    if port is None:
+        return 0
+    if isinstance(port, int):
+        return port
+    s = port.decode("ascii", "replace") if isinstance(port, bytes) else str(port)
+    s = s.strip()
+    if s.isdigit():
+        return int(s)
+    protos = ("udp",) if socktype == socket.SOCK_DGRAM else ("tcp", "udp")
+    for pr in protos:
+        try:
+            return socket.getservbyname(s, pr)
+        except OSError:
+            continue
+    raise socket.gaierror(getattr(socket, "EAI_SERVICE", -8), "Servname not supported for ai_socktype")
 
 
 def denied(host, port) -> bool:
