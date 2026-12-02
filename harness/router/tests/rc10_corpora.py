@@ -136,7 +136,16 @@ def ctx_truncated(t):
 
 CTXS = [("plain", ctx_plain), ("fence", ctx_fence), ("toolargs_str", ctx_toolargs_str), ("toolargs_obj", ctx_toolargs_obj),
         ("tool_result", ctx_toolresult), ("jsonl", ctx_jsonl), ("anth_tool_result", ctx_anth_toolresult),
-        ("double_escaped", ctx_double_escaped), ("crlf", ctx_crlf)]
+        ("double_escaped", ctx_double_escaped), ("crlf", ctx_crlf),
+        # rc11 (review 10, B3): the truncated context was defined here and never run. A cut that falls BEFORE the
+        # secret leaves nothing to hold; the tests skip such a cell (core_left below), and run every other one.
+        ("truncated", ctx_truncated)]
+
+
+def core_left(msgs, core, w=10):
+    """True when at least one `w`-character window of `core` is still in `msgs` (a truncation kept some of it)."""
+    blob = json.dumps(msgs)
+    return any(core[i:i + w] in blob for i in range(0, max(len(core) - w, 0) + 1))
 
 def all_strings(v, out):
     if isinstance(v, str):
