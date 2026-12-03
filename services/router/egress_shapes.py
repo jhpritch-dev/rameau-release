@@ -350,7 +350,52 @@ _KV_IDENT = re.compile(r"^(?:[a-z_$][a-z_$]*|[a-z]+(?:[A-Z][a-z]+)+)$")
 # CALL or a SUBSCRIPT and not held. A value is read as code only when it could be code: its brackets and quotes are
 # balanced and it carries none of the characters an expression of that shape never has.
 _NOT_CODE_CHARS = re.compile(r"[!@#%^&*~|{}]")      # not `?` `;` (`.await?;`, `a?.b`) or `\` (an escaped view)
-_CODE_AFTER_CLOSER = re.compile(r"(?:\Z|\s|[.,;)\]:(\[])")   # rc17: what may follow a closing bracket of code (`(` `[`: a chained call or subscript)
+# rc18 (agy, rc17 claim A): what may follow the closing bracket of a call or subscript, as a DECISION MATRIX (README, Known
+# misses). After a closer at depth 0 the rest of the value is code only if it is a chain of
+#   end or whitespace            f(x)   f(x) tail            `(` `[`  a chained call or subscript, unless its contents hold a
+#                                                            credential-shaped run of 6+ characters (short contents: known miss)
+#   `.` + a member name          f(x).strip()  f(x).json     the name must be WORDS (snake_case, camelCase, PascalCase of
+#                                                            at most 4 words, or UPPER_SNAKE): no digit, no random-case run -- so a
+#                                                            tail like `Qz9vN2pLk9Rt4WmB` is the credential
+#   `,` `;` `:` + end/whitespace   f(a), f(b)   f(x);   a[0]:   (a glued `,` `;` `:` is part of the value)
+#   `?` + end, whitespace, `;` or `.`   f(x)?;   f(x)?.y   (Rust's try operator, `?.`)
+# anything else (`_ $ - = + ~ / @ < > ! " ' \\ `, a digit or letter, a `.` with no member name) is the credential.
+_CODE_MEMBER = re.compile(r"(?:[a-z_$][a-z_$]*|[a-z]+(?:[A-Z][a-z]+){1,3}|(?:[A-Z][a-z]+){1,4}|[A-Z]+(?:_[A-Z]+)+)")   # _KV_IDENT's shapes + PascalCase
+_WORD_RUN = re.compile(r"[A-Za-z0-9_$]*")
+_WORD_RUN_ALL = re.compile(r"[A-Za-z0-9_$]+")
+
+
+def _closer_tail_is_code(s: str, j: int) -> bool:
+    """True when `s[j:]`, what follows a closing bracket at depth 0, is something real code puts there."""
+    n = len(s)
+    while True:
+        if j >= n or s[j].isspace():
+            return True
+        c = s[j]
+        if c in "([":
+            # a chained call or subscript (known miss for `)(x)`); its contents may not hold a credential-shaped run
+            # (6+ word characters that are not a member name or a number); the rest is read at its own closer
+            k, nest = j, 0
+            while k < n:
+                nest += (s[k] in "([") - (s[k] in ")]")
+                if nest <= 0:
+                    break
+                k += 1
+            return not any(len(r) >= 6 and not r.isdigit() and not _CODE_MEMBER.fullmatch(r)
+                           for r in _WORD_RUN_ALL.findall(s[j + 1:k]))     # a value read to its end holds no closer: all of it
+        if c == "?":                  # Rust's `?`, `?.` (Kotlin, TS, C#): the try or optional operator, then the end, a `;` or a member
+            j += 1
+            if j < n and not s[j].isspace() and s[j] not in ".;":
+                return False
+            continue
+        if c in ",;:":
+            return j + 1 >= n or s[j + 1].isspace()
+        if c != ".":
+            return False
+        run = _WORD_RUN.match(s, j + 1).group()
+        if not run or not _CODE_MEMBER.fullmatch(run):
+            return False
+        j += 1 + len(run)
 
 
 def _could_be_code(val: str, tail: str | None = None) -> bool:
@@ -380,9 +425,9 @@ def _could_be_code(val: str, tail: str | None = None) -> bool:
                     end = i
                     break                 # the tail ran into its enclosing expression
                 depth[close[ch]] -= 1
-                if strict and ch != ">" and not any(depth.values()) and not _CODE_AFTER_CLOSER.match(s, i + 1):
-                    return False      # rc17 (agy, rc16 #3): `Winter(2026)_Qz9v...` -- after a closer code ends, spaces
-                                      # or punctuates (`.` `,` `;` `)` `]` `:`); anything else glued on is the credential
+                if strict and ch != ">" and not any(depth.values()) and not _closer_tail_is_code(s, i + 1):
+                    return False      # rc17/rc18 (agy): `Winter(2026)_Qz9v...`, `Winter(2026).Qz9v...` -- see _closer_tail_is_code:
+                                      # after a closer code ends, spaces, chains a member name or a bracket; the rest is the credential
                 if not strict and not any(depth.values()):
                     end = i + 1
                     break                 # rc13 (review A, FP): the call or subscript is complete here; what
