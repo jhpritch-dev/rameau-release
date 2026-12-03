@@ -164,9 +164,14 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models do not receive `think: false`.
   `+`, or a `.` `,` `;` `:` followed by a credential-shaped tail such as `Winter(2026).Qz9vN2pLk9Rt4WmB`) is the
   credential, so it is held and masked. rc16 and rc17 each closed one character of this family; rc18 decides all
   cells of the matrix (README, Known misses) and pins it (`test_rc16_agy_fixes`, `test_rc17_agy_fixes`,
-  `test_rc18_closer_matrix`). Three classes are left as code that a password could also take, documented as known
-  misses: a value that ends at its bracket, a chained `(` or `[` with short or word-like contents, and a `.` followed by a
-  letters-only member-shaped word (`Winter(2026).summer`).
+  `test_rc18_closer_matrix`, `test_rc19_closer_chain`). rc19 closes what the rc18 review found: a chained `(` or `[` is
+  read to its own closer and what follows that closer is decided by the same rows (`Winter(2026)(>)Qz9v...`,
+  `Winter(2026)[>]Qz9v...`), and a chained bracket left open in the value (`Winter(2026)(x`) is the credential. `?.` and a
+  member name read like `.` and a member name, and a `?` glued to a credential is held and masked. Three classes are
+  left as code that a password could also take, documented as known misses: A, a value that ends at its closing
+  bracket, followed by whitespace or by punctuation without an ASCII letter or digit (`. , ; : ? ?; ?.` and the rest);
+  B, a chained `(` or `[` that closes with short or word-like contents; and C, a letters-only member-shaped word after
+  `.` or `?.` (`Winter(2026).summer`, `Winter(2026)?.summer`).
 - **A PEM key body leaked from a diff when a removed line came before an added one.** A diff `+`/`-` marker was not
   stripped when the line's content began with `+` or `-` (a base64 line may start with `+`), or on a removed
   `------BEGIN` line, so a truncated key body went out. The marker is now stripped there; `---`/`+++` file headers and
@@ -237,7 +242,7 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models do not receive `think: false`.
   literal after a reference in a fallback (`process.env.API_KEY || "..."`, `?? "..."`), an unquoted value
   followed by a remark (`password = value (old)`), and line numbering other than `cat -n` and the Read tool's
   arrow, a Kubernetes container env entry (`- name:` / `value:`), Windows `setx NAME value` and a .NET
-  `<add key="password" value="..."/>` element, and a bracketed unquoted value with nothing after the closing bracket (`password=Winter(2026)`), or with an opening bracket straight after it (`password=Winter(2026)(x)`, `password=Pw(1)[ab]`: read as a chained call or subscript). The README's "Known misses" is the full list, each pinned by a test. List such values in
+  `<add key="password" value="..."/>` element, and a bracketed unquoted value that ends at its closing bracket, with at most punctuation after it (`password=Winter(2026)`, `password=Winter(2026)?;`), or with a closed bracket straight after it (`password=Winter(2026)(x)`, `password=Pw(1)[ab]`: read as a chained call or subscript), or with a member name after `.` or `?.` (`password=Winter(2026).summer`). The README's "Known misses" is the full list, each pinned by a test. List such values in
   `BIFROST_PRIVACY_TERMS` if they matter to you.
 - **Filter false positives:** an address on a domain it cannot tell from a real one
   (`foo@bar.baz`), a four-part version without an operator or `v`, container or cluster addresses,
