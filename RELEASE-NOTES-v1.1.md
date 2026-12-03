@@ -157,6 +157,18 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models do not receive `think: false`.
 
 ## Fixes
 
+- **A credential with brackets in it escaped the privacy filter.** `DB_PASSWORD=Winter(2026)Qz9v...` was read as a
+  call and left unmasked, and `credential_kinds` was empty. A word glued directly after a closing bracket is not code, so
+  it is held and masked (`test_rc16_agy_fixes`).
+- **A PEM key body leaked from a diff when a removed line came before an added one.** A diff `+`/`-` marker was not
+  stripped when the line's content began with `+` or `-` (a base64 line may start with `+`), or on a removed
+  `------BEGIN` line, so a truncated key body went out. The marker is now stripped there; `---`/`+++` file headers and
+  `-----BEGIN` lines are left alone.
+- **Offline, the deny list was bypassed by a service-name port or by a resolved address.** `denied()` compared the
+  port as given (`"http"` was not a number, so nothing was denied) and the host as given (the address a deny-listed
+  name had resolved to was a different string). It now reads the port as a number and judges the addresses a
+  deny-listed host resolved to through the guard. Both reached the socket at :80 before. An allowed endpoint that
+  shares an address and port with a denied name is refused as well. Limits are in the README's transport-guard row.
 - **AUTOPILOT: a leg still running after its wave timed out kept running without the `local` hold.** The hold
   was released when the graph returned, but a wave timeout shuts its executor down without waiting, so a late
   leg's next escalation could reach a free cloud tier unrefused. The hold now lasts until the last leg of the
@@ -217,7 +229,7 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models do not receive `think: false`.
   literal after a reference in a fallback (`process.env.API_KEY || "..."`, `?? "..."`), an unquoted value
   followed by a remark (`password = value (old)`), and line numbering other than `cat -n` and the Read tool's
   arrow, a Kubernetes container env entry (`- name:` / `value:`), Windows `setx NAME value` and a .NET
-  `<add key="password" value="..."/>` element. The README's "Known misses" is the full list, each pinned by a test. List such values in
+  `<add key="password" value="..."/>` element, and a bracketed unquoted value with nothing after the closing bracket (`password=Winter(2026)`). The README's "Known misses" is the full list, each pinned by a test. List such values in
   `BIFROST_PRIVACY_TERMS` if they matter to you.
 - **Filter false positives:** an address on a domain it cannot tell from a real one
   (`foo@bar.baz`), a four-part version without an operator or `v`, container or cluster addresses,
