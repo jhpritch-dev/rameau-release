@@ -158,8 +158,11 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models do not receive `think: false`.
 ## Fixes
 
 - **A credential with brackets in it escaped the privacy filter.** `DB_PASSWORD=Winter(2026)Qz9v...` was read as a
-  call and left unmasked, and `credential_kinds` was empty. A word glued directly after a closing bracket is not code, so
-  it is held and masked (`test_rc16_agy_fixes`).
+  call and left unmasked, and `credential_kinds` was empty. After a closing bracket the value reads as code only if
+  it ends there or is followed by whitespace or code punctuation (`.` `,` `;` `)` `]` `:` and a chained `(` or `[`); anything else glued on
+  (a letter, digit, `_`, `$`, `-`, `=`, `+`) is the credential, so it is held and masked
+  (`test_rc16_agy_fixes`, `test_rc17_agy_fixes`). A bracketed value with nothing after the closing bracket is still a
+  known miss (below).
 - **A PEM key body leaked from a diff when a removed line came before an added one.** A diff `+`/`-` marker was not
   stripped when the line's content began with `+` or `-` (a base64 line may start with `+`), or on a removed
   `------BEGIN` line, so a truncated key body went out. The marker is now stripped there; `---`/`+++` file headers and
@@ -168,7 +171,8 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models do not receive `think: false`.
   port as given (`"http"` was not a number, so nothing was denied) and the host as given (the address a deny-listed
   name had resolved to was a different string). It now reads the port as a number and judges the addresses a
   deny-listed host resolved to through the guard. Both reached the socket at :80 before. An allowed endpoint that
-  shares an address and port with a denied name is refused as well. Limits are in the README's transport-guard row.
+  shares an address and port with a denied name is refused as well. A name's resolved addresses accumulate across
+  lookups (a v4 lookup followed by a v6 lookup keeps both), at most 64 per name, the most recent kept (a host of a current deny entry is neither capped nor evicted) (`test_rc17_agy_fixes`). Limits are in the README's transport-guard row.
 - **AUTOPILOT: a leg still running after its wave timed out kept running without the `local` hold.** The hold
   was released when the graph returned, but a wave timeout shuts its executor down without waiting, so a late
   leg's next escalation could reach a free cloud tier unrefused. The hold now lasts until the last leg of the
@@ -229,7 +233,7 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models do not receive `think: false`.
   literal after a reference in a fallback (`process.env.API_KEY || "..."`, `?? "..."`), an unquoted value
   followed by a remark (`password = value (old)`), and line numbering other than `cat -n` and the Read tool's
   arrow, a Kubernetes container env entry (`- name:` / `value:`), Windows `setx NAME value` and a .NET
-  `<add key="password" value="..."/>` element, and a bracketed unquoted value with nothing after the closing bracket (`password=Winter(2026)`). The README's "Known misses" is the full list, each pinned by a test. List such values in
+  `<add key="password" value="..."/>` element, and a bracketed unquoted value with nothing after the closing bracket (`password=Winter(2026)`), or with an opening bracket straight after it (`password=Winter(2026)(x)`, `password=Pw(1)[ab]`: read as a chained call or subscript). The README's "Known misses" is the full list, each pinned by a test. List such values in
   `BIFROST_PRIVACY_TERMS` if they matter to you.
 - **Filter false positives:** an address on a domain it cannot tell from a real one
   (`foo@bar.baz`), a four-part version without an operator or `v`, container or cluster addresses,
