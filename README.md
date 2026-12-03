@@ -673,10 +673,29 @@ what the JWT row excludes (pinned in `KNOWN_CELL_MISSES` of `test_rc12_generated
 follows a reference in a fallback expression (`process.env.API_KEY || "..."`, `token ?? "..."`), which reads as
 code; an UNQUOTED value followed by a remark on its line (`password = value (old)`), which reads as a call; and line
 numbering other than `cat -n`'s tab and the Read tool's arrow (`12: ENV API_TOKEN ...`) (pinned by
-`test_rc13_known_misses_pinned`); a Kubernetes container env entry (`- name: DB_PASSWORD` with `value: ...` on the next line), Windows `setx API_TOKEN ...` and a .NET `<add key="password" value="..."/>` element (pinned by `test_rc14_known_misses_pinned`); and a bracketed UNQUOTED value with nothing after the closing bracket (`password=Winter(2026)`), or one with an opening bracket straight after the closing one (`password=Winter(2026)(x)`, `password=Pw(1)[ab]`), which read as a call or a chained call or subscript (pinned by `test_rc16_known_miss_pinned` and `test_rc17_agy_fixes`). Put such values in `BIFROST_PRIVACY_TERMS` if they matter to you. **Known false positives**: an address on a domain
+`test_rc13_known_misses_pinned`); a Kubernetes container env entry (`- name: DB_PASSWORD` with `value: ...` on the next line), Windows `setx API_TOKEN ...` and a .NET `<add key="password" value="..."/>` element (pinned by `test_rc14_known_misses_pinned`); and a bracketed UNQUOTED value that ends at its closing bracket, or chains straight on as code (three classes, decided in the closer matrix below; pinned by `test_rc16_known_miss_pinned`, `test_rc17_agy_fixes` and `test_rc18_closer_matrix`). Put such values in `BIFROST_PRIVACY_TERMS` if they matter to you. **Known false positives**: an address on a domain
 the filter cannot tell from a real one (`foo@bar.baz`), a four-part version written without an
 operator or a `v`, container or cluster addresses (Docker's and Kubernetes' default ranges), which
 are private addresses, and a pagination cursor named like a token (`nextPageToken: "CAoQAA"`).
+
+**The closer matrix** (rc18; `egress_shapes._closer_tail_is_code`). An unquoted value such as `password=Winter(2026)...`
+is read as code, not as a credential, only if what follows its closing bracket is something real code puts there. The
+cells are decided and pinned by `test_rc18_closer_matrix` (each printable ASCII character after `)` and `]`, and each
+character after `. , ; :`, over a credential-shaped tail):
+
+| after the closer `)` or `]` | read as | note |
+|---|---|---|
+| the end of the value, or whitespace | code | **known miss A**: a password that ends at its bracket (`Winter(2026)`, also `Winter(2026).` and `Winter(2026),`: the value group stops before the punctuation) |
+| `(` or `[` (a chained call or subscript) | code, unless its contents hold a run of 6 or more word characters that is not a member name or a number | **known miss B**: short or word-like contents (`Winter(2026)(x)`, `Pw(1)[ab]`) |
+| `.` + a member name | code when the name is words: snake_case, camelCase or PascalCase of at most 4 words, or UPPER_SNAKE, no digit (`.strip()`, `.json`, `.value`, `.ToString()`, a dotted chain) | **known miss C**: a password whose tail is such a word (`Winter(2026).summer`) |
+| `.` + anything else (a digit, a quote, a long mixed-case or digit run) | credential | `Winter(2026).Qz9vN2pLk9Rt4WmB`, `.sha256(x)`, `.2026` |
+| `,` `;` `:` + the end or whitespace | code | `f(a), f(b)`, `lookup(x);`, `arr[0]:` |
+| `,` `;` `:` glued to anything | credential | `Winter(2026),Qz9vN2pLk9Rt4WmB`, also `,strip`, `;5` |
+| `?` + the end, whitespace, `;` or `.` | code | Rust's `?` and `?.`: `vault.read(k).await?;` |
+| any other printable character (`_ $ - = + ~ / @ < > ! # % ^ & * \| { }` a quote, a backslash or a backtick), a letter, a digit, or `)` `]` | credential | `}` is not code at all; `<` `>` `+` over-mask compact code (`f(x)+g(y)`), the safe direction |
+
+The member-name test is the module's own variable-name shape (`_KV_IDENT`: snake_case or camelCase) plus PascalCase; there
+is no second entropy test. Known misses A, B and C are the only cells left as code that a password could also take.
 
 The published source also MASKS the credential kinds (`SECRET`, `KEYVALUE` values, `AUTHHEADER`,
 `BEARER`, `PEM`, `DBURL` passwords, `JWT`, `HEXSECRET`) in each request it does send to a cloud

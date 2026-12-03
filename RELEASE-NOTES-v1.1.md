@@ -159,10 +159,14 @@ go in `BIFROST_THINK_OMIT_MODELS`; gpt-oss models do not receive `think: false`.
 
 - **A credential with brackets in it escaped the privacy filter.** `DB_PASSWORD=Winter(2026)Qz9v...` was read as a
   call and left unmasked, and `credential_kinds` was empty. After a closing bracket the value reads as code only if
-  it ends there or is followed by whitespace or code punctuation (`.` `,` `;` `)` `]` `:` and a chained `(` or `[`); anything else glued on
-  (a letter, digit, `_`, `$`, `-`, `=`, `+`) is the credential, so it is held and masked
-  (`test_rc16_agy_fixes`, `test_rc17_agy_fixes`). A bracketed value with nothing after the closing bracket is still a
-  known miss (below).
+  it ends there or is followed by whitespace or code (a `.` and a member name such as `.strip()` or `.json`, a `,` `;` or `:`
+  before whitespace or the end, a chained `(` or `[`); anything else glued on (a letter, digit, `_`, `$`, `-`, `=`,
+  `+`, or a `.` `,` `;` `:` followed by a credential-shaped tail such as `Winter(2026).Qz9vN2pLk9Rt4WmB`) is the
+  credential, so it is held and masked. rc16 and rc17 each closed one character of this family; rc18 decides all
+  cells of the matrix (README, Known misses) and pins it (`test_rc16_agy_fixes`, `test_rc17_agy_fixes`,
+  `test_rc18_closer_matrix`). Three classes are left as code that a password could also take, documented as known
+  misses: a value that ends at its bracket, a chained `(` or `[` with short or word-like contents, and a `.` followed by a
+  letters-only member-shaped word (`Winter(2026).summer`).
 - **A PEM key body leaked from a diff when a removed line came before an added one.** A diff `+`/`-` marker was not
   stripped when the line's content began with `+` or `-` (a base64 line may start with `+`), or on a removed
   `------BEGIN` line, so a truncated key body went out. The marker is now stripped there; `---`/`+++` file headers and
