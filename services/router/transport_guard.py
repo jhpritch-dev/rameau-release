@@ -78,6 +78,7 @@ _allow_provider = _no_hosts
 _allowed_ips: set = set()      # addresses that a configured host NAME resolved to (filled by getaddrinfo)
 _resolved: dict = {}           # rc16: name -> addresses getaddrinfo gave it (what the deny list judges; never allows)
 _RESOLVED_MAX = 1024
+_RESOLVED_ADDR_MAX = 64         # rc17: addresses kept per name (the most recent)
 _logged: set = set()
 _lock = threading.Lock()
 _installed = False
@@ -190,27 +191,50 @@ def _key(host) -> str:
     return str(ip) if ip is not None else h
 
 
+def _deny_names() -> frozenset:
+    """rc17: the normalised hosts of the current deny entries. A provider that fails gives none (not deny-listed)."""
+    try:
+        entries = list(_deny_provider() or ())
+    except Exception:  # noqa: BLE001 -- as in denied(): a broken provider protects nothing extra
+        return frozenset()
+    out = set()
+    for e in entries:
+        ep = _endpoint_of(e)
+        if ep is not None:
+            out.add(ep[0])
+    return frozenset(out)
+
+
 def _remember(host, infos) -> None:
     """rc16 (agy review of rc15, #6): note the addresses a NAME resolved to, so the deny list can judge a later
     connection to one of those addresses as the name it came from. Records only; it never allows anything."""
     k = _key(host)
     if not k or _norm_ip(k) is not None:
         return
-    ips = set()
+    ips = []
     for info in infos:
         try:
             ip = _norm_ip(str(info[4][0]))
         except (IndexError, TypeError):
             continue
-        if ip is not None:
-            ips.add(str(ip))
+        if ip is not None and str(ip) not in ips:
+            ips.append(str(ip))
     if not ips:
         return
+    deny_names = _deny_names()
     with _lock:
-        _resolved.pop(k, None)                        # a re-resolved name becomes the most recent
+        # rc17 (agy review of rc16, #6): UNION the new addresses into the name's set. A dual-stack name is looked up
+        # once per family (v4, then v6); overwriting kept only the last lookup's family and lost the other link.
+        # Oldest first, so the per-name cap (_RESOLVED_ADDR_MAX) keeps the most recent; a re-seen address is refreshed.
+        seen = [a for a in _resolved.pop(k, ()) if a not in ips] + ips   # a re-resolved name becomes the most recent
         if len(_resolved) >= _RESOLVED_MAX:
-            _resolved.pop(next(iter(_resolved)))      # drop the least recently resolved name; the table stays bounded
-        _resolved[k] = frozenset(ips)
+            victim = next((n for n in _resolved if n not in deny_names), None)   # the oldest NON-deny name
+            if victim is not None:
+                _resolved.pop(victim)                 # the table stays bounded by the names that are not deny-listed
+        # A host of a CURRENT deny entry is never evicted and its address set is never capped: its links are the ones
+        # the deny list needs, while `_allowed_ips` keeps every allowed address for good. Deny entries are written by
+        # the operator and are few, so the memory this protects stays small in practice.
+        _resolved[k] = tuple(seen if k in deny_names else seen[-_RESOLVED_ADDR_MAX:])
 
 
 def denied(host, port) -> bool:

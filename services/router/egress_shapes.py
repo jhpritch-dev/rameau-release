@@ -350,6 +350,7 @@ _KV_IDENT = re.compile(r"^(?:[a-z_$][a-z_$]*|[a-z]+(?:[A-Z][a-z]+)+)$")
 # CALL or a SUBSCRIPT and not held. A value is read as code only when it could be code: its brackets and quotes are
 # balanced and it carries none of the characters an expression of that shape never has.
 _NOT_CODE_CHARS = re.compile(r"[!@#%^&*~|{}]")      # not `?` `;` (`.await?;`, `a?.b`) or `\` (an escaped view)
+_CODE_AFTER_CLOSER = re.compile(r"(?:\Z|\s|[.,;)\]:(\[])")   # rc17: what may follow a closing bracket of code (`(` `[`: a chained call or subscript)
 
 
 def _could_be_code(val: str, tail: str | None = None) -> bool:
@@ -379,8 +380,9 @@ def _could_be_code(val: str, tail: str | None = None) -> bool:
                     end = i
                     break                 # the tail ran into its enclosing expression
                 depth[close[ch]] -= 1
-                if strict and ch != ">" and not any(depth.values()) and s[i + 1:i + 2].isalnum():
-                    return False      # rc16 (agy #3): `Winter(2026)Qz9v...` -- code never glues a word to a closer
+                if strict and ch != ">" and not any(depth.values()) and not _CODE_AFTER_CLOSER.match(s, i + 1):
+                    return False      # rc17 (agy, rc16 #3): `Winter(2026)_Qz9v...` -- after a closer code ends, spaces
+                                      # or punctuates (`.` `,` `;` `)` `]` `:`); anything else glued on is the credential
                 if not strict and not any(depth.values()):
                     end = i + 1
                     break                 # rc13 (review A, FP): the call or subscript is complete here; what
