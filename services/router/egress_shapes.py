@@ -379,6 +379,8 @@ def _could_be_code(val: str, tail: str | None = None) -> bool:
                     end = i
                     break                 # the tail ran into its enclosing expression
                 depth[close[ch]] -= 1
+                if strict and ch != ">" and not any(depth.values()) and s[i + 1:i + 2].isalnum():
+                    return False      # rc16 (agy #3): `Winter(2026)Qz9v...` -- code never glues a word to a closer
                 if not strict and not any(depth.values()):
                     end = i + 1
                     break                 # rc13 (review A, FP): the call or subscript is complete here; what
@@ -904,8 +906,11 @@ def _eol_normalised(text):
 # `  12→`), a blockquote (`> `) -- and often leaves trailing blanks. A shape anchored to the start or the end of a
 # line (Dockerfile `ENV`, a PEM body line) missed all of them. One more view: each line with its decoration and its
 # trailing blanks removed, mapped back like every other view.
+# rc16 (agy review of rc15, #4): a diff marker is stripped even when the CONTENT starts with `+` or `-` (a base64 body
+# line may start with `+`: `-+Zq9...`, `++Zq9...`; a removed PEM boundary is `------BEGIN`). It is left alone only
+# where it is not a marker: a file header (`--- a/x`, `+++ b/x`, `---`) and a PEM boundary (`-----BEGIN`).
 _DECOR = re.compile(r"(?m)^(?:[ \t]*\d+(?:\t|→)|>+[ \t]?|Step \d+/\d+ : |#\d+ \[[^\]\r\n]*\] |#\d+ "
-                    r"|[+\-](?![+\-]))")
+                    r"|[+\-](?!(?:--|\+\+)(?:[ \t]|$)|-{4}(?:BEGIN|END)\b))")
 _TRAIL = re.compile(r"[ \t]+(?=\n|\Z)")
 # rc13 (review A, detection, non-blocking): HTML character references (`&quot;`, `&#34;`, `&#x27;`, `&amp;` ...).
 _HTML_REF = re.compile(r"&(?:quot|apos|amp|lt|gt|#(?:[0-9]{1,6}|[xX][0-9A-Fa-f]{1,6}));")

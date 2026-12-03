@@ -76,6 +76,8 @@ def _no_hosts():
 _active_probe = _never_offline
 _allow_provider = _no_hosts
 _allowed_ips: set = set()      # addresses that a configured host NAME resolved to (filled by getaddrinfo)
+_resolved: dict = {}           # rc16: name -> addresses getaddrinfo gave it (what the deny list judges; never allows)
+_RESOLVED_MAX = 1024
 _logged: set = set()
 _lock = threading.Lock()
 _installed = False
@@ -182,17 +184,54 @@ def _service_port(port, socktype) -> int:
     raise socket.gaierror(getattr(socket, "EAI_SERVICE", -8), "Servname not supported for ai_socktype")
 
 
+def _key(host) -> str:
+    h = str(host).strip().strip("[]").lower().rstrip(".")
+    ip = _norm_ip(h)
+    return str(ip) if ip is not None else h
+
+
+def _remember(host, infos) -> None:
+    """rc16 (agy review of rc15, #6): note the addresses a NAME resolved to, so the deny list can judge a later
+    connection to one of those addresses as the name it came from. Records only; it never allows anything."""
+    k = _key(host)
+    if not k or _norm_ip(k) is not None:
+        return
+    ips = set()
+    for info in infos:
+        try:
+            ip = _norm_ip(str(info[4][0]))
+        except (IndexError, TypeError):
+            continue
+        if ip is not None:
+            ips.add(str(ip))
+    if not ips:
+        return
+    with _lock:
+        _resolved.pop(k, None)                        # a re-resolved name becomes the most recent
+        if len(_resolved) >= _RESOLVED_MAX:
+            _resolved.pop(next(iter(_resolved)))      # drop the least recently resolved name; the table stays bounded
+        _resolved[k] = frozenset(ips)
+
+
 def denied(host, port) -> bool:
-    """True when (host, port) is a deny-listed endpoint (refused offline even on loopback)."""
+    """True when (host, port) is a deny-listed endpoint (refused offline even on loopback).
+
+    rc16 (agy review of rc15, #6): the decision is made on the CANONICAL endpoint, not on the strings given.
+    The port is a NUMBER (a service name such as "http" is read through the services database, as getaddrinfo reads
+    it), and the host is the name AND every address the guard has seen it resolve to: an entry matches when its host
+    and the target share a name or an address. An address the deny-listed host resolved to is therefore refused on
+    the denied port, however the connection names it."""
     if host is None or port is None:
         return False
     try:
         port = int(port)
     except (TypeError, ValueError):
-        return False
-    h = str(host).strip().strip("[]").lower().rstrip(".")
-    ip = _norm_ip(h)
-    h = str(ip) if ip is not None else h
+        try:
+            port = _service_port(port, socket.SOCK_STREAM)
+        except (OSError, TypeError, ValueError):
+            return False      # not a port: getaddrinfo itself raises, so nothing is connected
+    h = _key(host)
+    ids = {h} | set(_resolved.get(h, ()))
     try:
         entries = list(_deny_provider() or ())
     except Exception:  # noqa: BLE001 -- a broken deny provider denies nothing extra; the per-call-site
@@ -203,6 +242,8 @@ def denied(host, port) -> bool:
             continue
         if ep[0] == h or (_is_loopback(ep[0]) and _is_loopback(h)):
             return True
+        if ({ep[0]} | set(_resolved.get(ep[0], ()))) & ids:
+            return True       # the same machine under another name or address
     return False
 
 
@@ -392,6 +433,8 @@ def install() -> bool:
             # literal instead, so the name never reaches the resolver and nothing it returns joins _allowed_ips.
             return _loopback_addrinfo(port, *a, **k)
         res = _gai(host, port, *a, **k)
+        if h is not None and _norm_ip(str(h)) is None:
+            _remember(h, res)     # rc16: any state (a name resolved online is judged by the deny list when offline)
         if h is not None and active() and _norm_ip(str(h)) is None:
             # a configured NAME was allowed: the addresses it resolved to are allowed with it
             for info in res:
