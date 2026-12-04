@@ -27,6 +27,7 @@ def _mock_fetch(monkeypatch, handler):
     return content_fetch
 
 
+@pytest.mark.outbound_exempt("rc12: the SSRF guard resolves a public IP literal (a numeric getaddrinfo, no packet) behind a mocked httpx client")
 def test_a_redirect_into_a_private_address_is_not_followed(monkeypatch):
     seen = []
 
@@ -57,6 +58,7 @@ def test_a_private_result_url_is_not_fetched(monkeypatch):
     assert out == []
 
 
+@pytest.mark.outbound_exempt("rc12: the SSRF guard resolves a public IP literal (a numeric getaddrinfo, no packet) behind a mocked httpx client")
 def test_a_public_page_still_fetches(monkeypatch):
     def handler(request):
         if request.url.path == "/robots.txt":
@@ -68,6 +70,7 @@ def test_a_public_page_still_fetches(monkeypatch):
     assert len(out) == 1 and "public article text" in out[0]["text"]
 
 
+@pytest.mark.outbound_exempt("rc12: the SSRF guard resolves a public IP literal (a numeric getaddrinfo, no packet) behind a mocked httpx client")
 def test_a_public_redirect_is_still_followed(monkeypatch):
     def handler(request):
         if request.url.path == "/robots.txt":
@@ -81,6 +84,7 @@ def test_a_public_redirect_is_still_followed(monkeypatch):
     assert len(out) == 1 and "moved article text" in out[0]["text"]
 
 
+@pytest.mark.outbound_exempt("rc12: the SSRF guard resolves a public IP literal (a numeric getaddrinfo, no packet) behind a mocked httpx client")
 @pytest.mark.parametrize("code,fetched", [(403, False), (404, True), (503, False)])
 def test_robots_outcomes_match_the_stdlib_reader(monkeypatch, code, fetched):
     if not asyncio.iscoroutinefunction(content_fetch._robots_ok):

@@ -9,6 +9,8 @@ import uuid
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
+import offline_guard as _offline_guard
+_offline_guard.install_tracing_guard()   # rc11 (review 10, B5): no LangSmith trace upload when offline
 
 from backends.anthropic import anthropic_chat_completion
 from backends.ollama import ollama_chat_completion
@@ -39,7 +41,7 @@ _TIER_MAP: dict[str, Tier] = {
     "2":           Tier.T2,
     "2.5":         Tier.T2_5,
     "3-claude":    Tier.T3_CLAUDE,
-    "3-gemini":    Tier.T3_GEMINI,
+    # 3-gemini retired in v1.1: no name maps to it (rc5)
     "3-groq":      Tier.T3_FAST,
 }
 

@@ -1,4 +1,8 @@
-# Release scope for v0.1
+# Release scope (the v0.1 assembly scope)
+
+This document was written as the scope for "v0.1", the name the source landed under. No v0.1 was
+tagged: the first tag is **v1.1.0**, which ships this scope plus the changes in
+[RELEASE-NOTES-v1.1.md](RELEASE-NOTES-v1.1.md). "v0.1" below names the scope, not a release.
 
 This document exists so that the README never has to claim something the code does not do.
 It is the contract: anything cut is listed here as cut, by name.
@@ -42,6 +46,7 @@ later rewrite un-sends it.
 | configuration | a single documented config surface plus `.env.example` |
 | deployment | Docker Compose, including a profile that runs with no egress |
 | observability | structured logs and basic request metrics |
+| egress hold | the privacy filter that keeps a request carrying private material off cloud tiers, plus the `X-Bifrost-Egress: local` directive -- **added in v1.1 at the maintainer's direction, 2026-12-01**; README "Keeping private requests local" |
 | the portal | the existing web UI, as it stands -- **ruled in by John 2026-10-27** |
 | autopilot | the planning graph and its orchestration -- **ruled in by John 2026-10-27** |
 | the shell-MCP server | the delegated-shell MCP service and its compose wiring -- **ruled in by John 2026-11-03** |

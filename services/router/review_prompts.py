@@ -76,7 +76,7 @@ REVIEW_SYSTEMS = {
 
 BAND_PROVIDER_MAP = {
     ComplexityBand.MODERATE: "groq",
-    ComplexityBand.COMPLEX: "gemini",
+    ComplexityBand.COMPLEX: "claude",   # v1.1: 3-gemini retired
     ComplexityBand.FRONTIER: "claude",
 }
 

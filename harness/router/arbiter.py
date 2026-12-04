@@ -17,7 +17,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Set
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
 # ---------------------------------------------------------------------------
@@ -105,31 +105,31 @@ class TierStatus(str, Enum):
 MODE_TIER_POLICY: Dict[OperatingMode, Set[str]] = {
     OperatingMode.JARVIS: {
         "1a-coder", "1a-instruct", "1b", "2", "2.5",
-        "3-claude", "3-gemini", "3-groq",
+        "3-claude", "3-groq",
         "E-base", "E-local", "1a-hearth",
     },
     OperatingMode.WORKSHOP: {
         "1a-coder", "1a-instruct",
-        "3-claude", "3-gemini", "3-groq",
+        "3-claude", "3-groq",
         "E-base", "1a-hearth",
     },
     OperatingMode.CLOUD_PLUS: {
-        "3-claude", "3-gemini", "3-groq",
+        "3-claude", "3-groq",
         "E-base", "1a-hearth",
     },
     OperatingMode.WORKSTATION: {
         "1b", "2", "2.5",
-        "3-claude", "3-gemini", "3-groq",
+        "3-claude", "3-groq",
         "E-base", "E-local", "1a-hearth",
     },
     OperatingMode.REMOTE: {
         "1a-coder", "1a-instruct", "1b", "2", "2.5",
-        "3-claude", "3-gemini", "3-groq",
+        "3-claude", "3-groq",
         "E-base", "E-local", "1a-hearth",
     },
     OperatingMode.NOMAD: {
         "1b", "2", "2.5",
-        "3-claude", "3-gemini", "3-groq",
+        "3-claude", "3-groq",
     },
     OperatingMode.WORKSHOP_OFFLINE: {
         "1a-coder", "1a-instruct",
@@ -140,7 +140,7 @@ MODE_TIER_POLICY: Dict[OperatingMode, Set[str]] = {
         "E-base", "E-local", "1a-hearth",
     },
     OperatingMode.DEGRADED: {
-        "3-claude", "3-gemini", "3-groq",
+        "3-claude", "3-groq",
     },
 }
 
@@ -310,7 +310,7 @@ def get_tiers_for_mode(mode: OperatingMode) -> Dict[str, TierInfo]:
     Tiers outside the mode's allowed set are omitted entirely,
     so the Router never sees tiers it shouldn't route to.
     """
-    allowed = MODE_TIER_POLICY.get(mode, {"3-claude", "3-gemini", "3-groq"})
+    allowed = MODE_TIER_POLICY.get(mode, {"3-claude", "3-groq"})   # 3-gemini retired in v1.1
     result: Dict[str, TierInfo] = {}
 
     for tier_id in sorted(allowed):
@@ -548,7 +548,23 @@ async def get_mode() -> ModeResponse:
 
 
 
-@app.post("/mode")
+def _require_control_dep(request: Request):
+    """rc9 (review 8, S5): every MUTATING Arbiter endpoint needs the router's control token -- the same
+    BIFROST_CONTROL_TOKEN and X-Bifrost-Control header as the router's POST /mode. 503 when no token is configured
+    (fail closed), 401 when it is wrong or missing. A FastAPI dependency, so in-process callers are unaffected."""
+    import hmac as _hmac
+    token = os.environ.get("BIFROST_CONTROL_TOKEN", "").strip()
+    if not token:
+        raise HTTPException(status_code=503, detail="control endpoints disabled: BIFROST_CONTROL_TOKEN is not set")
+    supplied = request.headers.get("X-Bifrost-Control", "")
+    if not supplied or not _hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8")):   # rc13: bytes
+        raise HTTPException(status_code=401, detail="unauthorized: X-Bifrost-Control header required")
+
+
+_CONTROL = [Depends(_require_control_dep)]
+
+
+@app.post("/mode", dependencies=_CONTROL)
 async def set_mode(request: Request):
     from fastapi import Request as _Req
     from fastapi.responses import JSONResponse
@@ -786,7 +802,7 @@ async def mobile_board():
 # Adoptions A + B: coordination board with a dependency graph (agtx, 2026-09-21)
 # ---------------------------------------------------------------------------
 # Path comes from the environment, NOT a literal. The brief had
-# COORD_BASE = Path(r"F:\Documents\AI_Cloud\Inhouse\Coordination") inside this
+# COORD_BASE as a literal Windows drive path inside this
 # module -- but this module runs in a Linux container with no F: drive. The
 # /inbox and /tasks mounts are the existing precedent and this follows them:
 # hostPath L:\net-ssd\bifrost-board -> /board, read-write.
@@ -989,7 +1005,7 @@ async def board_graph():
             "unlevelled": sorted(t for t in tasks if t not in level)}
 
 
-@app.post("/board/tasks")
+@app.post("/board/tasks", dependencies=_CONTROL)
 async def board_create(body: dict):
     """Create a task. Validates rather than raising KeyError on a bad body."""
     title = (body or {}).get("title")
@@ -1040,7 +1056,7 @@ async def board_create(body: dict):
             "unknown_dependencies": [d for d in deps if d not in tasks]}
 
 
-@app.patch("/board/tasks/{task_id}")
+@app.patch("/board/tasks/{task_id}", dependencies=_CONTROL)
 async def board_update(task_id: str, body: dict):
     """Advance a task. An unknown phase is refused -- a typo must not park a task
     in a state nothing will ever pick up."""
@@ -1330,7 +1346,7 @@ async def _n8n_post(path: str, headers=None, json_body=None, url=None):
         return {"ok": False, "error": str(e)[:160]}
 
 
-@app.post("/n8n/workflows/{workflow_id}/activate")
+@app.post("/n8n/workflows/{workflow_id}/activate", dependencies=_CONTROL)
 async def n8n_activate(workflow_id: str):
     g = _write_gate()
     if g:
@@ -1338,7 +1354,7 @@ async def n8n_activate(workflow_id: str):
     return await _n8n_post(f"/api/v1/workflows/{workflow_id}/activate")
 
 
-@app.post("/n8n/workflows/{workflow_id}/deactivate")
+@app.post("/n8n/workflows/{workflow_id}/deactivate", dependencies=_CONTROL)
 async def n8n_deactivate(workflow_id: str):
     g = _write_gate()
     if g:
@@ -1346,7 +1362,7 @@ async def n8n_deactivate(workflow_id: str):
     return await _n8n_post(f"/api/v1/workflows/{workflow_id}/deactivate")
 
 
-@app.post("/n8n/run/{workflow_id}")
+@app.post("/n8n/run/{workflow_id}", dependencies=_CONTROL)
 async def n8n_run(workflow_id: str):
     """Run-now: fire the n8n run-now dispatcher webhook with the target id. Gated + allowlisted."""
     g = _write_gate()
@@ -1384,7 +1400,7 @@ def _runner_workflow_body():
     }
 
 
-@app.post("/n8n/_bootstrap-runner")
+@app.post("/n8n/_bootstrap-runner", dependencies=_CONTROL)
 async def n8n_bootstrap_runner():
     """One-shot: create + activate the run-now dispatcher workflow (gated). Idempotent by name.
 

@@ -22,6 +22,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
 
+# The ONE place the router's version is written. FastAPI's OpenAPI version, GET / and the
+# Prometheus bifrost_router_info label all read it (v1.1-rc2, review SF6: /metrics still said 1.0.0).
+ROUTER_VERSION = "1.1.0"
+
 # Ensure project root is on sys.path (uvicorn subprocess may not inherit it)
 _project_root = str(Path(__file__).parent)
 if _project_root not in sys.path:
@@ -41,8 +45,10 @@ from config import (
     RoutingStrategy,
     Tier,
     TIER_BACKENDS,
+    mode_is_offline,
     settings,
 )
+import control  # rc8 (review 7, S3): POST /mode, POST /strategy and /review on|off need the control token
 from backends.ollama import ollama_chat_completion, ollama_completion
 from backends.anthropic import anthropic_chat_completion
 from backends.openai_compat import openai_compat_chat_completion
@@ -50,6 +56,7 @@ from strategies import two_pass_stream, select_local_tier
 from review_prompts import get_review_provider
 from commands import handle_command
 from metrics import metrics, MetricsCollector, RoutingEvent
+import privacy_filter  # egress hold: private material / X-Bifrost-Egress: local stay local
 from config import classifier_config
 
 # The routing cache. OFF unless BIFROST_ROUTING_CACHE_SERVE is set in the environment, and
@@ -63,6 +70,34 @@ from config import classifier_config
 import routing_cache
 import routing_cache_serve_path
 import routing_cache_wiring
+
+# rc12: offline (WORKSHOP_OFFLINE) means no outbound CONNECTION, enforced at the socket for every client
+# (transport_guard.py, byte-identical with the published source). Allowed while offline: loopback, every ollama tier's
+# base_url, the configured ollama / broadcaster hosts and the routing cache's embed endpoint.
+import transport_guard
+
+
+def _offline_allowed_hosts():
+    out = []
+    for backend in list(TIER_BACKENDS.values()):
+        if isinstance(backend, dict) and backend.get("type") == "ollama" and backend.get("base_url"):
+            out.append(backend["base_url"])
+    for name in ("ollama_base_url", "broadcaster_url"):
+        val = getattr(settings, name, None)
+        if val:
+            out.append(val)
+    try:
+        url = routing_cache_wiring.embed_url()
+        if url:
+            out.append(url)
+    except Exception:  # noqa: BLE001 -- no embed endpoint configured: nothing to allow
+        pass
+    return out
+
+
+transport_guard.set_active_probe(lambda: mode_is_offline(settings.current_mode))
+transport_guard.set_allow_provider(_offline_allowed_hosts)
+transport_guard.install()
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +117,7 @@ log = logging.getLogger("bifrost.router")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    transport_guard.assert_loop_guarded()   # rc13 (review A, F3): never serve on a loop the guard cannot see
     # Load API keys from environment if not in settings
     if not settings.anthropic_api_key:
         settings.anthropic_api_key = os.environ.get("ANTHROPIC_API_KEY")
@@ -122,6 +158,7 @@ async def lifespan(app: FastAPI):
     metrics.set_info(
         mode=settings.current_mode.value,
         profile=settings.bifrost_profile.value,
+        version=ROUTER_VERSION,
     )
     log.info(f"  Prometheus: /metrics endpoint active")
 
@@ -151,7 +188,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="BIFROST Complexity Router",
-    version="1.0.0",
+    version=ROUTER_VERSION,
     description="Distributed AI inference routing — local-first, privacy-first",
     lifespan=lifespan,
 )
@@ -175,16 +212,81 @@ def get_cascade(band: ComplexityBand) -> list[Tier]:
     return table.get(band, [])
 
 
+class EgressLeakRefused(RuntimeError):
+    """A cloud dispatch refused by the leak check; nothing was sent. `kinds` names what was seen."""
+
+    def __init__(self, kinds):
+        self.kinds = sorted(kinds) or ["UNKNOWN"]
+        super().__init__("egress leak check refused a cloud send (%s)" % ",".join(self.kinds))
+
+
+def is_cloud_tier(tier: Tier) -> bool:
+    """A tier whose backend is not a local ollama instance sends the prompt off the machine."""
+    return TIER_BACKENDS.get(tier, {}).get("type") != "ollama"
+
+
+def think_for_tier(tier: Tier, caller_thinking: bool | None) -> bool | None:
+    """The ollama `think` value for one dispatch; None means "omit the field" (v1 behavior).
+
+    A tier opts in by declaring "thinking" in its TIER_BACKENDS entry:
+      "thinking": True    the model can reason; think defaults to False (so the token budget
+                          is not spent on a side channel) and a caller's "thinking": true
+                          turns it on.
+      "thinking": False   reasoning off for this tier; a caller's "thinking": true is not
+                          honored.
+      (absent)            undeclared: the field is omitted, exactly as v1 did, unless the
+                          caller sends an explicit "thinking": false.
+    An explicit caller "thinking": false always reaches the model as think=False.
+
+    Two exceptions keep the omission, because think=False does not switch reasoning off for
+    them and makes the reply worse:
+      gpt-oss (harmony): think=False with format= returns empty content AND empty thinking.
+      any model named in BIFROST_THINK_OMIT_MODELS (comma list of case-insensitive substrings
+      of the model string; default empty) -- a model whose chat template prefills <think>
+      reasons anyway and returns the reasoning inside content. For these the router's own
+      DEFAULT omits think; an explicit caller false is still sent, for templates fixed to
+      honor it.
+    """
+    backend = TIER_BACKENDS.get(tier, {})
+    model = str(backend.get("model") or "").lower()
+    declared = backend.get("thinking")
+    if "gpt-oss" in model:
+        return True if (caller_thinking is True and declared is True) else None
+    if caller_thinking is False:
+        return False
+    if caller_thinking is True:
+        if declared is True:
+            return True
+        return False if declared is False else None
+    if declared is None:
+        return None
+    omit = [s.strip().lower() for s in os.environ.get("BIFROST_THINK_OMIT_MODELS", "").split(",")
+            if s.strip()]
+    if model and any(s in model for s in omit):
+        return None
+    return False
+
+
 async def dispatch_to_tier(
     tier: Tier,
     messages: list[dict],
     stream: bool,
     temperature: float,
     max_tokens: int | None,
+    caller_thinking: bool | None = None,
 ) -> dict | AsyncIterator[str]:
     """Dispatch a request to a specific tier's backend."""
     backend = TIER_BACKENDS[tier]
     backend_type = backend["type"]
+
+    # The last word before a cloud send (v1.1.0): with the leak check on (the default), a payload that
+    # still carries a credential is refused here even if a path above forgot to hold it.
+    # rc10 (review 9, B4): an UNREADABLE payload (SCAN_ERROR, e.g. nested past the walk limit) is refused here
+    # whatever the leak check's setting; other credentials only while it is on.
+    if is_cloud_tier(tier):
+        _creds = privacy_filter.leak_refusal(messages)
+        if _creds:
+            raise EgressLeakRefused(_creds)
 
     if backend_type == "ollama":
         return await ollama_chat_completion(
@@ -193,6 +295,7 @@ async def dispatch_to_tier(
             stream=stream,
             temperature=temperature,
             max_tokens=max_tokens,
+            think=think_for_tier(tier, caller_thinking),
         )
     elif backend_type == "anthropic":
         return await anthropic_chat_completion(
@@ -215,10 +318,16 @@ async def dispatch_to_tier(
 
 
 def extract_user_prompt(messages: list[dict]) -> str:
-    """Extract the last user message for classification."""
+    """Extract the last user message for classification. Content given as a list of parts (the
+    OpenAI multimodal form) is read as its text parts joined -- before v1.1.0-rc6 a list reached
+    `user_prompt.startswith("/")` and every such request was a 500."""
     for msg in reversed(messages):
-        if msg.get("role") == "user":
-            return msg.get("content", "")
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            content = msg.get("content", "")
+            if isinstance(content, list):
+                return " ".join(p.get("text", "") for p in content
+                                if isinstance(p, dict) and isinstance(p.get("text"), str))
+            return content if isinstance(content, str) else ""
     return ""
 
 
@@ -284,6 +393,9 @@ async def chat_completions(request: Request):
     temperature = body.get("temperature", 0.7)
     max_tokens = body.get("max_tokens")
     model_hint = body.get("model", "")
+    # Only a JSON boolean counts: absent, null, 0 or "" leave the v1 behavior untouched.
+    _thinking = body.get("thinking")
+    caller_thinking = _thinking if isinstance(_thinking, bool) else None
 
     # --- Slash command interception ---
     user_prompt = extract_user_prompt(messages)
@@ -293,6 +405,7 @@ async def chat_completions(request: Request):
             settings,
             metrics,
             app.state.http_client,
+            control_ok=control.control_denial(request.headers) is None,
         )
         if cmd_result is not None:
             log.info(f"COMMAND: {user_prompt.split()[0]}")
@@ -343,6 +456,50 @@ async def chat_completions(request: Request):
         )
     cascade = get_cascade(band)
 
+    # EGRESS HOLD. When the messages carry private material (privacy_filter.py: credentials,
+    # private addresses, user paths, operator terms from BIFROST_PRIVACY_TERMS) or the caller
+    # sends X-Bifrost-Egress: local, every cloud tier is dropped from the cascade and the
+    # request is served locally. Without this, a failing local tier hands the private prompt
+    # to the next tier in the cascade, which may be a cloud one. Nothing local left -> 503,
+    # never a cloud send.
+    egress_hold = privacy_filter.egress_decision(
+        messages,
+        request.headers.get("X-Bifrost-Source", ""),
+        privacy_filter.egress_header(request.headers),   # every header field (v1.1.0, review 4 S2)
+    )
+    # LEAK CHECK (v1.1.0, on by default; BIFROST_EGRESS_LEAK_ENFORCE=0 turns it off). This image has no
+    # outbound mask, so a CREDENTIAL in the payload is held even when the filter would let the request
+    # out -- an exempt source, or BIFROST_PRIVACY_FILTER=off. Exemptions cover private context (paths,
+    # addresses, terms), never a key.
+    # rc10 (review 9, B4): a payload the router cannot read (SCAN_ERROR) is held ALWAYS -- with the leak check
+    # off (BIFROST_EGRESS_LEAK_ENFORCE=0), for an exempt source and with the filter off.
+    if not egress_hold:
+        _creds = privacy_filter.leak_refusal(messages)
+        if _creds:
+            egress_hold = "leak:" + ",".join(_creds)
+    if egress_hold:
+        _pre_n = len(cascade)
+        cascade = [t for t in cascade if not is_cloud_tier(t)]
+        log.info(f"EGRESS_HOLD {egress_hold}: dropped {_pre_n - len(cascade)} cloud tier(s); "
+                 f"band={band.value}")
+        if not cascade:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "error": {
+                        "message": (
+                            f"No local tier is available for {band.value} in "
+                            f"{settings.current_mode.value} mode, and this request may not "
+                            f"leave the machine ({egress_hold.split(':')[0]})."
+                        ),
+                        "type": "bifrost_routing_error",
+                        "code": "EGRESS_HOLD_NO_LOCAL_TIER",
+                        "band": band.value,
+                        "hold": egress_hold.split(":")[0],
+                    }
+                },
+            )
+
     if settings.log_routing_decisions:
         log.info(
             f"ROUTE: band={band.value} confidence={classification.confidence:.2f} "
@@ -376,6 +533,11 @@ async def chat_completions(request: Request):
     use_two_pass = (
         strategy == RoutingStrategy.TWO_PASS
         and band_order.index(band) >= band_order.index(min_band_for_two_pass)
+        # TWO_PASS sends the prompt to a cloud reviewer; a held request stays INTERACTIVE.
+        and not egress_hold
+        # rc8 (review 7, B1): nor in an offline mode -- this image has no local reviewer, and an offline
+        # mode sends nothing to a cloud tier on any path. two_pass_stream re-checks before its review.
+        and not mode_is_offline(settings.current_mode)
     )
 
     if use_two_pass:
@@ -433,6 +595,7 @@ async def chat_completions(request: Request):
                 stream=stream,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                caller_thinking=caller_thinking,
             )
 
             latency_ms = (time.time() - t_start) * 1000
@@ -475,16 +638,23 @@ async def chat_completions(request: Request):
                 )
                 return resp
             else:
-                # Non-streaming — latency is real since we awaited the full response
-                metrics.record(RoutingEvent(
-                    timestamp=time.time(),
-                    band=band,
-                    tier=tier,
-                    latency_ms=latency_ms,
-                    success=True,
-                    escalated=escalated,
-                    escalation_from=cascade[0] if escalated else None,
-                ))
+                # Non-streaming — latency is real since we awaited the full response.
+                # Recording the reply must never fail the request: an exception here used to
+                # reach the `except` below, which ESCALATED -- the same request re-ran on the
+                # next tier although this one had answered.
+                try:
+                    metrics.record(RoutingEvent(
+                        timestamp=time.time(),
+                        band=band,
+                        tier=tier,
+                        latency_ms=latency_ms,
+                        success=True,
+                        escalated=escalated,
+                        escalation_from=cascade[0] if escalated else None,
+                    ))
+                except Exception as _m_exc:
+                    log.warning(f"metrics record failed ({type(_m_exc).__name__}); "
+                                f"the reply from tier={tier.value} is still delivered")
                 response = JSONResponse(content=result)
                 add_routing_headers(response, band, tier, classification)
                 return response
@@ -603,13 +773,15 @@ async def list_models():
             "id": "bifrost-coder",
             "object": "model",
             "owned_by": "bifrost",
-            "description": "Direct to Tier 1a-coder (qwen2.5-coder:7b)",
+            # Derived from TIER_BACKENDS, never hand-typed: a hand-typed description kept
+            # advertising a model after the tier was repointed.
+            "description": f"Direct to Tier 1a-coder ({TIER_BACKENDS[Tier.T1A_CODER]['model']})",
         },
         {
             "id": "bifrost-cloud",
             "object": "model",
             "owned_by": "bifrost",
-            "description": "Direct to Tier 3-Claude",
+            "description": f"Direct to Tier 3-Claude ({TIER_BACKENDS[Tier.T3_CLAUDE]['model']})",
         },
     ]
     return {"object": "list", "data": models}
@@ -648,7 +820,10 @@ async def status():
 
 @app.post("/strategy")
 async def set_strategy(request: Request):
-    """Switch routing strategy: INTERACTIVE, TWO_PASS, or AUTOPILOT."""
+    """Switch routing strategy: INTERACTIVE, TWO_PASS, or AUTOPILOT. Needs X-Bifrost-Control (rc8)."""
+    _denied = control.control_denial(request.headers)
+    if _denied is not None:
+        return JSONResponse(status_code=_denied[0], content={"error": _denied[1]})
     body = await request.json()
     strategy_str = body.get("strategy", "").upper()
 
@@ -749,7 +924,12 @@ async def set_mode(request: Request):
     Manually override operating mode.
     In production, the Arbiter sets this via Broadcaster state.
     For Phase 1 testing, manual override is useful.
+    Needs X-Bifrost-Control (rc8, review 7, S3). The mode lives in memory only: a restart returns to
+    the configured default.
     """
+    _denied = control.control_denial(request.headers)
+    if _denied is not None:
+        return JSONResponse(status_code=_denied[0], content={"error": _denied[1]})
     body = await request.json()
     mode_str = body.get("mode", "").upper()
     try:
@@ -787,7 +967,7 @@ async def health():
 async def root():
     return {
         "service": "BIFROST Complexity Router",
-        "version": "1.0.0",
+        "version": ROUTER_VERSION,
         "mode": settings.current_mode.value,
         "docs": "/docs",
     }
@@ -806,4 +986,5 @@ if __name__ == "__main__":
         port=settings.port,
         reload=True,
         log_level="info",
+        loop="asyncio",       # rc13 (review A, F3): the transport guard patches asyncio's loops, not uvloop
     )

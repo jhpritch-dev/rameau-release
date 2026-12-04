@@ -23,6 +23,8 @@ try:
 except ModuleNotFoundError:
     from langgraph.checkpoint.memory import MemorySaver as SqliteSaver
 from langgraph.graph import END, START, StateGraph
+import offline_guard as _offline_guard
+_offline_guard.install_tracing_guard()   # rc11 (review 10, B5): no LangSmith trace upload when offline
 
 import airgap
 from backends.anthropic import anthropic_chat_completion
@@ -208,7 +210,7 @@ MAX_CLOUD_BUDGET_USD      = 5.0
 PER_SUBTASK_CLOUD_CAP_USD = 0.50   # per-subtask cloud spend cap
 SUBTASK_WALL_CLOCK_TIMEOUT = 720   # seconds -- wall-clock per subtask (Stack B P0.5 2026-06-19: raised 300->720 to clear a 600s tier-2.5 tool-loop leg; leaf legs stay bounded by AUTOPILOT_LEG_INNER_TIMEOUT=200 inner HTTP cap, so this only backstops truly-wedged threads)
 
-_CLOUD_TIER_STRINGS = {"3-claude", "3-gemini", "3-fast"}
+_CLOUD_TIER_STRINGS = {"3-claude", "3-fast"}   # 3-gemini retired in v1.1 (any 3-* is still cloud below)
 
 def _is_cloud_tier(tier_str: str) -> bool:
     """Return True if tier is an explicit or dynamic cloud tier (starts with 3-)."""
@@ -221,7 +223,7 @@ _ALL_TIER_STRINGS = {
     "1b", "1b-think",
     "2", "2_devstral", "2.5", "2.5-solo",
     "npu", "search",
-    "3-claude", "3-gemini", "3-fast",
+    "3-claude", "3-fast",
     "n8n-ops",
 }
 
@@ -272,7 +274,6 @@ _TIER_SEMAPHORES: dict[str, threading.Semaphore] = {
     "1a-overflow":_SEM_VEGA8,
     "npu":        threading.Semaphore(2),  # Forge NPU
     "3-claude":   threading.Semaphore(2),
-    "3-gemini":   threading.Semaphore(2),
     "3-fast":     threading.Semaphore(2),
     "n8n-ops":    threading.Semaphore(4),  # n8n handles its own concurrency
 }
@@ -2072,7 +2073,7 @@ async def _evict_decomposer_model() -> None:
 
 
 # 2026-09-11: PROFILE policies (John: RESEARCH, ORCH, CODING, GENERAL are "fleet members plus eviction"). Names
-# match autoagent profiles.json. A job may carry one; None = no profile.
+# match the orchestrator's profiles.json. A job may carry one; None = no profile.
 _AUTOPILOT_PROFILES = ("research", "orchestrator", "coding", "general")
 
 
@@ -3566,10 +3567,22 @@ def fan_out_node(state: AutopilotState) -> dict:
         # _with_dep_context is a NO-OP for a subtask with dependencies=[] (every leg today),
         # so this is the identical call until the decomposer declares one. RFP coherence
         # sids were already removed from `ready` above, so they cannot be double-injected.
-        futures = {
-            executor.submit(_run_subtask_with_semaphore, _with_dep_context(subtasks[sid], completed)): sid
-            for sid in ready
-        }
+        # rc14 (review B, N1): count each leg against its graph's egress hold, so a release while a
+        # leg is still running (wave timeout + shutdown(wait=False)) is deferred until it ends.
+        import subtask_graph as _fo_sg
+        futures = {}
+        for sid in ready:
+            # rc15 (N1 review, F1): build the spec BEFORE counting the leg, and undo the count if submit
+            # raises -- a count with no future behind it would defer the release forever.
+            _spec = _with_dep_context(subtasks[sid], completed)
+            _fo_sg.leg_enter(_graph_id)
+            try:
+                _fut = executor.submit(_run_subtask_with_semaphore, _spec)
+            except BaseException:
+                _fo_sg.leg_exit(_graph_id)
+                raise
+            _fut.add_done_callback(lambda _f, _g=_graph_id: _fo_sg.leg_exit(_g))
+            futures[_fut] = sid
         try:
             for future in as_completed(futures, timeout=SUBTASK_WALL_CLOCK_TIMEOUT):
                 sid = futures[future]
@@ -5671,6 +5684,7 @@ def run_autopilot(
     preserve_thinking: bool = False,
     leg_target: int | None = None,
     profile: str | None = None,
+    egress_hold: str | None = None,
 ) -> dict:
     """
     Submit a task to the AUTOPILOT pipeline and return the final
@@ -5691,6 +5705,22 @@ def run_autopilot(
 
     if profile is not None and profile not in _AUTOPILOT_PROFILES:
         raise ValueError(f"The profile must be one of {_AUTOPILOT_PROFILES} or None. Received: {profile!r}")
+
+    # v1.1-rc3 (review 2, SF1): a held request (X-Bifrost-Egress: local, or private material in the
+    # submitted prompt) runs with every cloud leg refused. The hold is keyed by graph_id and held for
+    # the whole run, so legs on worker threads see it; subtask_graph._call_tier refuses them.
+    if egress_hold:
+        import uuid as _ap_uuid
+        import subtask_graph as _ap_sg
+        graph_id = graph_id or str(_ap_uuid.uuid4())
+        _ap_sg.hold_graph_local(graph_id, egress_hold)
+        log.info(f"AUTOPILOT egress hold ({egress_hold}): graph {graph_id} runs with cloud legs refused")
+        try:
+            return run_autopilot(prompt, messages=messages, warp_seed=warp_seed, budget_usd=budget_usd,
+                                 graph_id=graph_id, trace_id=trace_id, preserve_thinking=preserve_thinking,
+                                 leg_target=leg_target, profile=profile, egress_hold=None)
+        finally:
+            _ap_sg.release_graph_hold(graph_id)
 
     log.info("Starting run_autopilot with prompt: %s", prompt[:120])
     gid = graph_id or str(uuid.uuid4())

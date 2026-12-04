@@ -3,13 +3,11 @@
 #
 # WHY THIS EXISTS, specifically:
 #
-# GitHub's own push protection would block a credential at the door, before the object
-# reaches the remote. It is NOT available on this repository: secret scanning returns
-# HTTP 422 and rulesets return HTTP 403 while the repository is private on this plan.
-# Both become available when it goes public, which is exactly backwards from when they
-# are most needed -- the private window is when the source tree lands.
-#
-# So the only remote gate is CI, and CI runs AFTER the push has landed. A credential
+# GitHub's own push protection blocks a credential at the door, before the object
+# reaches the remote. It was NOT available while this repository was private (secret
+# scanning returned HTTP 422, rulesets HTTP 403); since 2026-12-01 the repository is
+# public and both secret scanning and push protection are enabled. Push protection only
+# knows provider token formats, though, and CI runs AFTER the push has landed. A credential
 # caught there has already left the machine, and rotation rather than deletion is then
 # the only remediation. This hook restores the "block before it leaves" property locally.
 #
@@ -94,9 +92,9 @@ if ! command -v "$GITLEAKS" >/dev/null 2>&1; then
     say "REFUSING: gitleaks was not found, so this push cannot be checked."
     say "  looked for: $GITLEAKS"
     say ""
-    say "This hook fails closed on purpose. GitHub push protection is unavailable on this"
-    say "repository while it is private, so this is the only gate that runs before the"
-    say "objects leave this machine."
+    say "This hook fails closed on purpose. GitHub push protection only knows provider"
+    say "token formats, so this is the only full gate that runs before the objects leave"
+    say "this machine."
     say ""
     say "Install gitleaks, or point RAMEAU_GITLEAKS at the binary, or override"
     say "deliberately with RAMEAU_SKIP_SECRET_GATE=1."
@@ -408,6 +406,36 @@ if ! "$GITLEAKS" detect \
     fi
 else
     say "advisory: working tree clean too"
+fi
+
+# --- deny-list gate (maintainer-only) ---------------------------------------------------
+# Added in v1.1-rc2 after review finding B1: a maintainer's REAL addresses reached a pull
+# request as "test fixtures", because the private-literal gate above honours the
+# `rameau-scan: allow` marker and these lines carried it. This gate asks a different question
+# -- "is this one of the MAINTAINER'S OWN identifiers?" -- and honours no marker. Its list
+# cannot live in this repository (that would publish it), so it is read from a file named by
+# RAMEAU_DENYLIST or `git config rameau.denylist`. With neither set the scanner prints SKIP:
+# a contributor without the list cannot run it. With one set and unreadable it REFUSES.
+# Scope: every object and commit message this push would send that no remote already has.
+DL_SCANNER="$repo_root/tools/scan_denylist.py"
+_dl_revs=""
+while read -r _dl_lref _dl_lsha _dl_rref _dl_rsha; do
+    [ -n "${_dl_lsha:-}" ] || continue
+    [ "$_dl_lsha" = "0000000000000000000000000000000000000000" ] && continue
+    _dl_revs="$_dl_revs $_dl_lsha"
+done
+if [ -n "$_dl_revs" ]; then
+    _dl_rc=0
+    # shellcheck disable=SC2086  # the revs are hex shas, split on purpose
+    "$_pl_py" "$DL_SCANNER" --root "$repo_root" --history $_dl_revs --exclude-remotes >&2 || _dl_rc=$?
+    if [ "$_dl_rc" -ne 0 ]; then
+        say ""
+        say "REFUSING: the deny-list gate did not pass (status $_dl_rc; 1 = a listed identifier is in"
+        say "what this push sends, 2 = the configured list could not be read). The output above"
+        say "names each file and line without printing the value. Rewrite the commits; a marker"
+        say "cannot exempt a line from this gate."
+        exit 1
+    fi
 fi
 
 exit 0

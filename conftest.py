@@ -44,6 +44,21 @@ for _path in (ROOT, os.path.join(ROOT, "harness", "router")):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
+# No test may reach a LOCAL ollama: an unstubbed backend call on a developer machine that runs
+# ollama loads a real model and still passes (see shared/netguard.py for the measured case).
+# Tests that run code in a subprocess install the same guard there themselves.
+from shared.netguard import install as _install_netguard  # noqa: E402
+
+_install_netguard()
+
+# v1.1-rc3 (review 2): telemetry written DURING TESTS goes to a throwaway directory. The default
+# (BIFROST_TELEMETRY_DIR unset) is ./evals, so every run appended rows to the TRACKED file
+# evals/execution_traces.jsonl and left the checkout dirty. A value the caller set is respected.
+if not os.environ.get("BIFROST_TELEMETRY_DIR"):
+    import tempfile as _tempfile  # noqa: E402
+
+    os.environ["BIFROST_TELEMETRY_DIR"] = _tempfile.mkdtemp(prefix="rameau-test-telemetry-")
+
 
 # ---------------------------------------------------------------------------
 # fastmcp is NOT pinned in requirements.txt, deliberately: it cannot co-install with the core
@@ -87,6 +102,17 @@ _NEEDS_FASTMCP = (
     "test_shell_delegate_subtask_allowlist.py",
     "test_tool_loop_delegate_mode_arg.py",
 )
+
+
+
+def pytest_configure(config):
+    # v1.1.0-rc12 (design 3.1): the whole suite is run once with the transport guard forced offline and recording
+    # (see harness/router/transport_guard.py). A test that resolves or connects to a non-local name ON PURPOSE --
+    # a planted positive control, an online control, a numeric getaddrinfo of a public literal behind a mocked
+    # client -- carries this marker with its reason, and that run's classification accepts only marked tests.
+    config.addinivalue_line("markers", "outbound_exempt(reason): the test resolves or connects to a non-local name "
+                                       "on purpose; see conftest.py")
+
 
 if importlib.util.find_spec("fastmcp") is None:
     collect_ignore = [

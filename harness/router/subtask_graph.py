@@ -11,6 +11,8 @@ import asyncio
 import nest_asyncio
 nest_asyncio.apply()
 import hashlib
+import threading
+import types
 import uuid
 import re as _re   # module-level: _extract_reasoning + verify helpers call _re.* (was only a local import at one call site -> NameError elsewhere)
 import logging
@@ -24,6 +26,8 @@ logger = logging.getLogger(__name__)
 log = logging.getLogger(__name__)
 
 from langgraph.graph import END, START, StateGraph
+import offline_guard as _offline_guard
+_offline_guard.install_tracing_guard()   # rc11 (review 10, B5): no LangSmith trace upload when offline
 
 from backends.anthropic import anthropic_chat_completion
 from backends.ollama import ollama_chat_completion, strip_think_blocks
@@ -267,7 +271,7 @@ _TIER_ENUM_MAP: dict[str, Tier] = {
     "2_devstral":  Tier.T2_DEVSTRAL,
     "2.5":         Tier.T2_5,
     "3-claude":    Tier.T3_CLAUDE,
-    "3-gemini":    Tier.T3_GEMINI,
+    # 3-gemini retired in v1.1: no name maps to it (rc5)
     "3-groq":      Tier.T3_FAST,
     # 2026-09-07: get_cascade() emits Tier.value, which is "3-fast" -- the key above is
     # "3-groq", so 3-fast has ALWAYS missed this map and silently become 1a-coder.
@@ -324,6 +328,154 @@ _CLOUD_TIERS = {Tier.T3_CLAUDE, Tier.T3_GEMINI, Tier.T3_FAST}
 # Set this to True to restore paid subtask legs. That is the ONLY edit needed to get them back.
 _ALLOW_PAID_CLOUD_LEGS = False
 
+# v1.1-rc3 (review 2, SF1): graphs whose REQUEST was held local -- X-Bifrost-Egress: local, or private
+# material found by the privacy filter on the submitted prompt. Every cloud leg of such a graph is
+# refused, whatever its own messages contain: a leg is derived from the held prompt, and the per-leg
+# scan below only sees the leg's rewritten text. Keyed by graph_id; run_autopilot adds and removes it.
+_EGRESS_HELD_GRAPHS: dict[str, str] = {}
+_EGRESS_HELD_LOCK = threading.Lock()
+
+
+def hold_graph_local(graph_id: str, reason: str) -> None:
+    with _EGRESS_HELD_LOCK:
+        _EGRESS_HELD_GRAPHS[graph_id] = reason
+        # rc15 (N1 review, F3): holds are counted per graph id, so a second hold on an id whose earlier
+        # release is still pending cancels that pending release instead of being dropped by its last leg.
+        _HOLD_REFS[graph_id] = _HOLD_REFS.get(graph_id, 0) + 1
+        _RELEASE_PENDING.discard(graph_id)
+    _offline_guard.tracing_blocked()     # rc13 (review A, F1): tracing off before the held graph runs
+
+
+# rc14 (review B, N1): a wave that times out shuts its executor down without waiting, so a RUNNING leg
+# outlives run_autopilot. The hold must outlive it too: every submitted leg is counted, and a release
+# while legs are still in flight is deferred until the last one finishes or is cancelled.
+_HELD_LEGS: dict[str, int] = {}
+_RELEASE_PENDING: set[str] = set()
+_HOLD_REFS: dict[str, int] = {}   # rc15 (F3): outstanding hold_graph_local calls per graph id
+
+
+def leg_enter(graph_id: str | None) -> None:
+    """Count one submitted leg of a held graph. Called before the leg is submitted."""
+    if not graph_id:
+        return
+    with _EGRESS_HELD_LOCK:
+        if graph_id in _EGRESS_HELD_GRAPHS:
+            _HELD_LEGS[graph_id] = _HELD_LEGS.get(graph_id, 0) + 1
+
+
+def leg_exit(graph_id: str | None) -> None:
+    """One leg of a held graph finished or was cancelled. Completes a deferred release."""
+    if not graph_id:
+        return
+    released = False
+    with _EGRESS_HELD_LOCK:
+        n = _HELD_LEGS.get(graph_id, 0)
+        if n <= 0:
+            return
+        n -= 1
+        if n:
+            _HELD_LEGS[graph_id] = n
+        else:
+            _HELD_LEGS.pop(graph_id, None)
+            if graph_id in _RELEASE_PENDING and _HOLD_REFS.get(graph_id, 0) <= 0:
+                _RELEASE_PENDING.discard(graph_id)
+                _HOLD_REFS.pop(graph_id, None)
+                _EGRESS_HELD_GRAPHS.pop(graph_id, None)
+                released = True
+    if released:
+        _offline_guard.tracing_blocked()
+
+
+def release_graph_hold(graph_id: str) -> None:
+    with _EGRESS_HELD_LOCK:
+        refs = _HOLD_REFS.get(graph_id, 0) - 1
+        if refs > 0:
+            _HOLD_REFS[graph_id] = refs      # rc15 (F3): another hold on this id is still outstanding
+            return
+        _HOLD_REFS.pop(graph_id, None)
+        if _HELD_LEGS.get(graph_id, 0) > 0:
+            _RELEASE_PENDING.add(graph_id)   # legs still running: the last leg_exit releases it
+            log.warning("EGRESS_HOLD: graph %s returned with %d leg(s) still running; hold kept until they finish",
+                        graph_id, _HELD_LEGS[graph_id])
+            return
+        _EGRESS_HELD_GRAPHS.pop(graph_id, None)
+    _offline_guard.tracing_blocked()     # restores the operator's tracing env once nothing is held
+
+
+def _any_graph_held() -> bool:
+    with _EGRESS_HELD_LOCK:
+        return bool(_EGRESS_HELD_GRAPHS)
+
+
+_offline_guard.register_hold_probe(_any_graph_held)   # rc13 (review A, F1): a held run never traces
+
+
+def graph_hold(graph_id: str | None) -> str | None:
+    if not graph_id:
+        return None
+    with _EGRESS_HELD_LOCK:
+        return _EGRESS_HELD_GRAPHS.get(graph_id)
+
+
+def _is_cloud_leg_tier(tier) -> bool:
+    """rc9 (review 8, Low): the same cloud predicate as every other gate (main._cloud_tier): a `3-*` tier, a tier
+    flagged escalation_only, or one fleet_config places on `machine: cloud` / a hosted backend type -- not a fixed
+    list. Before rc9 only _OPENROUTER_FREE_TIERS and _CLOUD_TIERS were refused here."""
+    if tier in _OPENROUTER_FREE_TIERS or tier in _CLOUD_TIERS:
+        return True
+    tv = getattr(tier, "value", tier)
+    if not isinstance(tv, str):
+        return False
+    if egress_guard.is_cloud_tier_value(tv):
+        return True
+    try:
+        from config import _load_fleet_config
+        for row in _load_fleet_config().get("tiers", []):
+            if row.get("tier") == tv:
+                return bool(row.get("escalation_only")) or (
+                    str(row.get("machine", "")).strip().lower() == "cloud"
+                    or str(row.get("type", "")).strip().lower() in ("anthropic", "openrouter", "gemini"))
+    except Exception:  # noqa: BLE001 -- cannot read the config: the name rule above already answered
+        return False
+    return False
+
+
+def cloud_leg_refusal(tier, messages, graph_id: str | None = None) -> str | None:
+    """Why a cloud leg may not be sent, or None. v1.1-rc4 (review 3, S3): the single check both leg paths
+    call -- _call_tier and the tool-loop branch in the leg executor. `tier` is a Tier or a tier string.
+    Reasons, in order: the air gap (C123), the graph's request was held (rc3), the leg's own messages
+    carry private material (C170). A non-cloud tier is never refused here. Never raises: an error HOLDS."""
+    try:
+        t = tier if isinstance(tier, Tier) else _TIER_ENUM_MAP.get(tier)
+        if t is None:
+            try:
+                t = Tier(tier)
+            except Exception:  # noqa: BLE001
+                t = None
+        if not _is_cloud_leg_tier(t if t is not None else tier):
+            return None
+        t = t if t is not None else types.SimpleNamespace(value=str(tier))
+        if airgap.air_gapped():
+            log.warning("AIR_GAPPED_BLOCK: path=autopilot leg on %s refused (air-gapped)", t.value)
+            return "air_gapped"
+        _gh = graph_hold(graph_id)
+        if _gh:
+            log.warning("EGRESS_HOLD: leg on %s refused (graph %s held: %s); handled as a free-budget refusal",
+                        t.value, graph_id, _gh)
+            return "graph_hold"
+        try:
+            import privacy_filter as _pf
+            _pk = _pf.private_kinds(messages) if _pf.filter_enabled() else []
+        except Exception:  # noqa: BLE001
+            _pk = ["SCAN_ERROR"]
+        if _pk:
+            log.warning("PRIVACY_HOLD: leg on %s refused (kinds=%s); handled as a free-budget refusal",
+                        t.value, ",".join(_pk))
+            return "privacy"
+        return None
+    except Exception:  # noqa: BLE001
+        return "scan_error"
+
 _CLOUD_COST_PER_TOKEN = {
     Tier.T3_CLAUDE: 3.0 / 1_000_000,
     Tier.T3_GEMINI: 3.0 / 1_000_000,   # 2026-09-16: dispatched via anthropic_chat_completion
@@ -351,7 +503,6 @@ _CONTEXT_BUDGETS: dict[str, int] = {
     "2_devstral":  16384,
     "2.5":         65536,
     "3-claude":    65536,
-    "3-gemini":    65536,
     "3-groq":      8192,
 }
 
@@ -1003,14 +1154,14 @@ def _build_messages(
 
 
 def _egress_gate(messages: list[dict], tier_value: str) -> list[dict]:
-    """The dispatch_to_tier credential gate (main.py) for an AUTOPILOT cloud leg: one-way
-    mask, then the C114 leak report as counts only (enforcement stays the C114 review's)."""
-    messages, _map, _n = egress_guard.sanitize_messages_secrets(messages)
+    """The dispatch_to_tier credential gate (main.py) for an AUTOPILOT cloud leg: egress_guard's one
+    outbound gate -- mask every string, the C114 leak report, and (v1.1.0, rc5) refuse with
+    EgressLeakRefused when the leak check is enforced (the default). The leg then fails; nothing is sent."""
+    messages, _tools, _n, _leak = egress_guard.gate_cloud_payload(messages)
     if _n:
         log.warning("EGRESS_GATE: masked %d credential(s) before AUTOPILOT leg tier=%s", _n, tier_value)
-    _leak = egress_guard.outbound_leak_report(messages, _map)
     if _leak["leaked"] or _leak["residual"]:
-        log.error("EGRESS_LEAK_CHECK: path=autopilot tier=%s leaked=%s residual=%s (counts only)",
+        log.error("EGRESS_LEAK_CHECK: path=autopilot tier=%s leaked=%s residual=%s (counts only; enforce=off)",
                   tier_value, _leak["leaked"], _leak["residual"])
     return messages
 
@@ -1020,6 +1171,7 @@ async def _call_tier(
     messages: list[dict],
     think: bool = False,
     num_ctx: int | None = None,
+    graph_id: str | None = None,
 ) -> tuple[str, str, int, float, dict]:
     """Call a tier backend. Returns (response_text, raw_text, tokens_used, cost_usd, usage).
 
@@ -1077,11 +1229,10 @@ async def _call_tier(
         _think = False
     # All other tiers: _think stays None (field not sent)
 
-    if (tier in _OPENROUTER_FREE_TIERS or tier in _CLOUD_TIERS) and airgap.air_gapped():
-        # C123 (2026-10-13): the air gap refuses every AUTOPILOT cloud leg. main.py enforces the gap
-        # only where it composes a cascade, and these legs never pass there. The empty tuple is the
-        # one the budget and paid-leg refusals below return, so every caller already handles it.
-        log.warning("AIR_GAPPED_BLOCK: path=autopilot leg on %s refused (air-gapped)", tier.value)
+    # v1.1-rc4 (review 3, S3): the air gap, the graph hold and the per-leg privacy scan live in ONE
+    # function, cloud_leg_refusal, which the leg tool-loop branch calls too. They used to sit here only,
+    # so a tool-capable cloud leg (BIFROST_LEG_TOOL_LOOP=1) skipped every one of them.
+    if cloud_leg_refusal(tier, messages, graph_id):
         return "", "", 0, 0.0, {}
     if tier in _OPENROUTER_FREE_TIERS:
         # 2026-09-07 (v423): the OpenRouter :free tiers. Before this branch existed the
@@ -1099,6 +1250,7 @@ async def _call_tier(
             _fb = _get_free_budget()
         except Exception:
             _fb = None
+        # (the C170 privacy hold for this leg ran above, ahead of both cloud branches)
         if _fb is not None:
             _d = _fb.check(tier.value)
             if not _d.allow:
@@ -1876,7 +2028,7 @@ def execute_subtask_node(state: SubtaskState) -> dict:
 # rows at 1.0 FIRST, so chunks[:top_k] consumed every slot and no semantic chunk survived --
 # and the leg was then told to "answer using ONLY the information below" over boilerplate,
 # because a non-empty list also skips the NO-GROUNDING abstain branch below.
-# Semantics are copied from autoagent igor_tool_guards.gate_kb_chunks, which already solved
+# Semantics are copied from the orchestrator's igor_tool_guards.gate_kb_chunks, which already solved
 # this: decide relevance from SEMANTIC rows only, and order FACT rows LAST.
 # 0.59 is a COSINE floor, not a rerank score, and it applies ONLY when the service did not
 # rerank. `similarity` is round(1 - chroma_distance, 3) from pipeline.py:417, written BEFORE the
@@ -1989,7 +2141,8 @@ _REDACT_OPERATORS = _names_from_env("BIFROST_REDACT_OPERATORS")
 _REDACT_HOSTS = _names_from_env("BIFROST_REDACT_HOSTS")
 
 _KB_REDACTIONS = [
-    (_re.compile(r"\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})\b"), "[internal address]"),
+    # R12: the 172.16-31 private block added -- it was the one RFC1918 block this list missed.
+    (_re.compile(r"\b(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b"), "[internal address]"),
     (_re.compile(r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b"),
      "[internal address]"),
     (_re.compile(r"\bRAMEAU\b", _re.I), "[another project]"),
@@ -2317,7 +2470,10 @@ async def _execute_async(state: SubtaskState) -> dict:
     _t0 = _time.perf_counter()
     _leg_tool_loop: dict | None = None
     try:
-        if _leg_should_use_tool_loop(tier):
+        # v1.1-rc4 (review 3, S3): a cloud leg the hold refuses never enters the tool loop; it falls to
+        # _call_tier, which refuses it through the same cloud_leg_refusal.
+        if _leg_should_use_tool_loop(tier) and not cloud_leg_refusal(
+                tier, messages, getattr(spec, "graph_id", None)):
             # Tool-capable leg (e.g. tier 2.5): run the server-side tool loop so the leg
             # can call MCP tools and we capture the per-leg trajectory. Bridge: _call_tier
             # is NOT a valid backend_dispatch_fn (wrong arity / string tier / no tools), so
@@ -2348,6 +2504,8 @@ async def _execute_async(state: SubtaskState) -> dict:
                 gateway_call_fn=_gw_call,
                 total_turn_timeout_s=AUTOPILOT_TOOL_LOOP_TIMEOUT,
                 request_id=f"{spec.graph_id}:{spec.subtask_id}",
+                # v1.1.0 (rc5, review 4 S5): a held graph's leg never searches the web either
+                egress_hold=graph_hold(getattr(spec, "graph_id", None)),
             )
             _leg_tool_loop = _resp.get("_bifrost_tool_loop")
             _loop_reason = (_leg_tool_loop or {}).get("reason")
@@ -2380,7 +2538,8 @@ async def _execute_async(state: SubtaskState) -> dict:
                     _loop_reason, spec.graph_id, spec.subtask_id,
                 )
                 text, raw_text, tokens, cost, _leg_usage = await _call_tier(
-                    tier, messages, think=spec.think, num_ctx=_leaf_num_ctx
+                    tier, messages, think=spec.think, num_ctx=_leaf_num_ctx,
+                    graph_id=getattr(spec, "graph_id", None),
                 )
                 if _leg_tool_loop is not None:
                     _leg_tool_loop["fell_back_to_plain_call"] = True
@@ -2388,7 +2547,8 @@ async def _execute_async(state: SubtaskState) -> dict:
                 text = strip_think_blocks(raw_text)
         else:
             text, raw_text, tokens, cost, _leg_usage = await _call_tier(
-                tier, messages, think=spec.think, num_ctx=_leaf_num_ctx
+                tier, messages, think=spec.think, num_ctx=_leaf_num_ctx,
+                graph_id=getattr(spec, "graph_id", None),
             )
         checksum = compute_checksum(text)
 

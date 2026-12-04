@@ -432,13 +432,13 @@ CASCADE_TABLES = {
     OperatingMode.CLOUD_PLUS: {
         ComplexityBand.TRIVIAL:  [Tier.T1A_HEARTH],
         ComplexityBand.MODERATE: [Tier.T1A_HEARTH, Tier.T3_FAST],
-        ComplexityBand.COMPLEX:  [Tier.T3_GEMINI, Tier.T3_SYNTHESIS, Tier.T3_CODER_SUPER],
+        ComplexityBand.COMPLEX:  [Tier.T3_SYNTHESIS, Tier.T3_CODER_SUPER],   # 3-gemini retired in v1.1
         ComplexityBand.FRONTIER: [Tier.T3_CLAUDE, Tier.T3_REASONING],
     },
     OperatingMode.CLOUD_ONLY: {
         ComplexityBand.TRIVIAL:  [Tier.T3_FAST],
         ComplexityBand.MODERATE: [Tier.T3_FAST],
-        ComplexityBand.COMPLEX:  [Tier.T3_GEMINI, Tier.T3_SYNTHESIS, Tier.T3_CODER_SUPER],
+        ComplexityBand.COMPLEX:  [Tier.T3_SYNTHESIS, Tier.T3_CODER_SUPER],   # 3-gemini retired in v1.1
         ComplexityBand.FRONTIER: [Tier.T3_CLAUDE, Tier.T3_REASONING],
     },
     # WORKSTATION: Forge-primary. Hearth carries the small work, Forge the large, Bifrost's

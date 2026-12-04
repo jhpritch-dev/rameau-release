@@ -332,6 +332,17 @@ def _ha_notify_breach(tool: str, request_id: str) -> None:
     url = os.environ.get("HA_WEBHOOK_URL")
     if not url:
         return
+    # rc10 (review 9, B3): an offline mode / air-gap means NO outbound request -- the webhook is one (it can point
+    # anywhere). Skip it and keep the alert local: the log.critical above is the record.
+    try:
+        import offline_guard as _og
+        _offline = _og.refusal()
+    except Exception:  # noqa: BLE001 -- cannot tell -> treat as offline: fail closed
+        _offline = "offline state unknown"
+    if _offline:
+        log.warning(f"ha-notify webhook skipped: {_offline} (rc10: no outbound request offline); "
+                    f"breach logged locally only")
+        return
     try:
         httpx.post(
             url,
@@ -1199,8 +1210,13 @@ async def run_tool_loop(
     depth: int = 0,
     tier_resolver: Optional[Callable[[str], Any]] = None,
     raise_on_backend_error: bool = False,
+    egress_hold: Optional[str] = None,
 ) -> dict:
     """Run the model<->tool iteration loop for a caller ROLE (B2).
+
+    egress_hold (v1.1.0, rc5, review 4 S5): the request's privacy hold ("privacy:...", "directed:local",
+        "leak:..."), or None. A held request's text may not leave the machine, and a query the model writes
+        from it is that text: web_search answers "refused" without a request to the search engine.
 
     depth (B2 Option B fence): the delegation depth of THIS loop. 0 = top caller (CC/Igor).
         delegate_subtask is refused fail-closed when depth >= MAX_DELEGATE_DEPTH, and the
@@ -1256,8 +1272,31 @@ async def run_tool_loop(
             "Do not analyze the code from your own knowledge."
         ),
     }
-    _ins = 1 if (msgs and msgs[0].get("role") == "system") else 0
-    msgs.insert(_ins, _tool_directive)
+    # 2026-11-07: MERGED, not inserted at index 1. Tier 2.5 is Mistral Small 4, whose GGUF
+    # chat template accepts exactly ONE system message and only at index 0; a second one -- or
+    # one that is not first -- raises "Only user, assistant and tool roles are supported, got
+    # system" as a hard HTTP 500. Measured on the exact list this function used to build:
+    # caller-system + directive-at-1 -> 500; merged -> 200 with the tool call intact; and the
+    # no-caller-system case -> 200 either way.
+    #
+    # The ordering the old comment above asks for is PRESERVED: the caller's text still leads
+    # and the directive still follows it, now inside one message instead of two. The old
+    # placement was correct for harmony (gpt-oss), which tolerates stacked system messages.
+    #
+    # content may be a str or a list of chunks. A str is concatenated; a list gets a text chunk
+    # APPENDED, so a non-text part cannot be flattened away.
+    if msgs and msgs[0].get("role") == "system":
+        _head = msgs[0].get("content", "")
+        if isinstance(_head, str):
+            _merged = (_head + "\n\n" + _tool_directive["content"]) if _head \
+                else _tool_directive["content"]
+        elif isinstance(_head, list):
+            _merged = list(_head) + [{"type": "text", "text": _tool_directive["content"]}]
+        else:
+            _merged = _tool_directive["content"]
+        msgs[0] = {**msgs[0], "content": _merged}
+    else:
+        msgs.insert(0, _tool_directive)
 
     last_response: Optional[dict] = None
     successful_tool_calls = 0
@@ -1623,6 +1662,7 @@ async def run_tool_loop(
                         role="leaf",
                         depth=_d + 1,
                         tier_resolver=tier_resolver,
+                        egress_hold=egress_hold,   # rc5: a leaf of a held request is held too
                     )
                     _ans = ""
                     try:
@@ -1666,6 +1706,28 @@ async def run_tool_loop(
                         _halted_web = bool(_bifrost_halt.halted())
                     except Exception:                       # noqa: BLE001
                         _halted_web = False
+                if egress_hold:
+                    log.info(f"TOOL_LOOP_EGRESS_HOLD: request_id={request_id} iter={iteration} "
+                             f"tool={name} refused ({str(egress_hold).split(':')[0]})")
+                    _plan.append({"tc_id": tc_id, "kind": "msg",
+                                  "content": json.dumps({
+                                      "error": "web_search refused: this request is held local "
+                                               "(privacy hold) and a search query would carry its "
+                                               "text off the machine. Answer without searching.",
+                                      "kind": "egress_hold"})})
+                    continue
+                import offline_guard as _og
+                _offline_web = _og.refusal()
+                if _offline_web:
+                    log.info(f"TOOL_LOOP_OFFLINE: request_id={request_id} iter={iteration} "
+                             f"tool={name} refused (rc8: offline mode / air-gapped)")
+                    _plan.append({"tc_id": tc_id, "kind": "msg",
+                                  "content": json.dumps({
+                                      "error": "web_search refused: the router is in an offline mode "
+                                               "(or air-gapped) and makes no outbound request. "
+                                               "Answer without searching.",
+                                      "kind": "offline"})})
+                    continue
                 if _halted_web:
                     log.warning(f"TOOL_LOOP_HALTED: request_id={request_id} "
                                 f"iter={iteration} tool={name}")

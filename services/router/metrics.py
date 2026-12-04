@@ -127,7 +127,7 @@ class MetricsCollector:
             ACTIVE_MODE.labels(mode=m).set(0)
         ACTIVE_MODE.labels(mode=mode).set(1)
 
-    def set_info(self, mode: str, profile: str, version: str = "1.0.0"):
+    def set_info(self, mode: str, profile: str, version: str = "unknown"):   # caller passes ROUTER_VERSION
         """Set router info metric."""
         ROUTER_INFO.info({
             "mode": mode,

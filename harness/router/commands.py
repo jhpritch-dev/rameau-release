@@ -177,6 +177,7 @@ async def cmd_review(
     args: list[str],
     settings: Any,
     metrics: MetricsCollector,
+    control_ok: bool = False,
 ) -> str:
     if not args or args[0].lower() == "status":
         # Show current state + real stats
@@ -226,14 +227,22 @@ async def cmd_review(
         return "\n".join(lines)
 
     action = args[0].lower()
-    if action in ("on", "off"):
+    if action in ("on", "off") and not control_ok:
         # 2026-10-13 audit: the default strategy is CONTROL state. POST /strategy changes it only
         # with the X-Bifrost-Control token (fail-closed); this chat path changed it with none.
+        # rc9 (review 8, S6): with the token the chat command works, as in the image.
         return (
-            "`/review on|off` no longer changes the router from chat: the default strategy is "
-            "control state. Use POST /strategy with the X-Bifrost-Control token. "
-            "`/review status` still works."
+            "`/review on|off` needs the router's control token: the default strategy is control "
+            "state. Send the `X-Bifrost-Control` header (BIFROST_CONTROL_TOKEN), or use POST /strategy. "
+            "`/review status` is open."
         )
+    if action == "on":
+        settings.default_strategy = RoutingStrategy.TWO_PASS
+        return ("## Review Mode: ON\n\nStrategy set to **TWO_PASS**. "
+                "MODERATE+ requests will draft locally then review via cloud.")
+    if action == "off":
+        settings.default_strategy = RoutingStrategy.INTERACTIVE
+        return "## Review Mode: OFF\n\nStrategy set to **INTERACTIVE**. Single-pass routing resumed."
     return "Invalid argument. Use `/review [on|off|status]`."
 
 
@@ -466,7 +475,7 @@ def cmd_help() -> str:
 # Command: /ap  (alias: /autopilot)
 # ---------------------------------------------------------------------------
 
-def cmd_autopilot(args: list[str]) -> str:
+def cmd_autopilot(args: list[str], egress_hold: str | None = None) -> str:
     """
     Submit a task to the AUTOPILOT pipeline directly from Continue.dev.
 
@@ -496,7 +505,9 @@ def cmd_autopilot(args: list[str]) -> str:
     graph_id = str(_uuid.uuid4())[:8]
 
     try:
-        result = run_autopilot(prompt=task, graph_id=graph_id)
+        # rc8 (review 7, S1): the chat request's hold travels with the task -- a `local` or private /ap
+        # runs with every cloud leg refused, like /autopilot/submit.
+        result = run_autopilot(prompt=task, graph_id=graph_id, egress_hold=egress_hold)
     except Exception as e:
         return f"## AUTOPILOT Error\n\n```\n{str(e)[:400]}\n```"
 
@@ -548,7 +559,7 @@ def cmd_autopilot(args: list[str]) -> str:
 # Command: /ap  (alias: /autopilot)
 # ---------------------------------------------------------------------------
 
-def cmd_autopilot(args: list[str]) -> str:
+def cmd_autopilot(args: list[str], egress_hold: str | None = None) -> str:
     """
     Submit a task to the AUTOPILOT pipeline directly from Continue.dev.
 
@@ -578,7 +589,9 @@ def cmd_autopilot(args: list[str]) -> str:
     graph_id = str(_uuid.uuid4())[:8]
 
     try:
-        result = run_autopilot(prompt=task, graph_id=graph_id)
+        # rc8 (review 7, S1): the chat request's hold travels with the task -- a `local` or private /ap
+        # runs with every cloud leg refused, like /autopilot/submit.
+        result = run_autopilot(prompt=task, graph_id=graph_id, egress_hold=egress_hold)
     except Exception as e:
         return f"## AUTOPILOT Error\n\n```\n{str(e)[:400]}\n```"
 
@@ -634,6 +647,8 @@ async def handle_command(
     settings: Any,
     metrics: MetricsCollector,
     http_client: httpx.AsyncClient,
+    egress_hold: str | None = None,
+    control_ok: bool = False,
 ) -> Optional[str]:
     """
     Parse and execute a slash command.
@@ -645,7 +660,7 @@ async def handle_command(
     if command == "status":
         return await cmd_status(settings, metrics, http_client)
     elif command == "review":
-        return await cmd_review(args, settings, metrics)
+        return await cmd_review(args, settings, metrics, control_ok=control_ok)
     elif command == "bifrost":
         return await cmd_bifrost(args, settings)
     elif command == "mode":
@@ -657,7 +672,7 @@ async def handle_command(
     elif command == "help":
         return cmd_help()
     elif command in ("autopilot", "ap"):
-        return cmd_autopilot(args)
+        return cmd_autopilot(args, egress_hold=egress_hold)
     elif command == "forge":
         return "Forge not connected â€” available after Phase 2 setup."
     else:

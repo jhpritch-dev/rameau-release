@@ -101,7 +101,7 @@
           "result": "FAILED 7 of 7 on this tier: C38 7/8, C46 8/9, C49 1/10, C52 6/17, C55 8/17, C58 13/17, and X30 7/18 on the exact brief and test that the t2-gemma4 tier (A30) and the Bifrost granite tool tier (HX30) each passed 18/18 on the first attempt",
           "finding": "Multi-function date calls are past this tier's ceiling. It spends its turns reading the test piece by piece instead of fixing on the test's failures, misreads shape descriptions as literals, and runs out at 18 turns. The cause is the tier, not the contract: X30 held the contract fixed.",
           "route": "Send multi-function date-arithmetic builds to bifrost-t2-gemma4 (Lane A) or the Bifrost granite tool lane (Lane B), not here.",
-          "evidence": "F:\\Documents\\AI_Cloud\\inhouse\\coordination\\pending\\STACK-lane-queue-2026-09-17.md, wave 19; run_brief logs 20260917_205347 .. 20260918_111801048272"
+          "evidence": "private lane-queue record of 2026-09-17, wave 19; run_brief logs 20260917_205347 .. 20260918_111801048272"
         },
         {
           "date": "2026-10-08",
@@ -110,7 +110,7 @@
           "result": "ARTIFACT CORRECT, RUN UNSCORABLE, twice. Both dispatches wrote a correct module at iteration 0 (16 passed, 0 failed of 16 when the gate was run by hand) and then took four 502s at iteration 1: 'router 502 (reply swallowed, NO content) for bifrost-1a-hearth', CASCADE_EXHAUSTED. FINAL: BLOCKED(router-error), attribution ABORTED-ENVIRONMENT (scorable=False).",
           "finding": "SINGLE ITERATION ONLY. This tier completes iteration 0 and returns empty content at iteration 1, which the router renders as a 502. The difference between the two iterations is prompt size, not task difficulty: iteration 1 carries the brief plus the system prompt plus the iteration-0 tool result. A small probe cannot detect this -- an 18-token call to the same alias through the same router returns READY at 78 tok/s, and /api/generate with num_predict=256 returns READY. Unloading and reloading the models did not help. Being strictly explicit fixes the CONTENT (measured 15/15 previously); it does not buy a second iteration.",
           "route": "Give this tier work that finishes in ONE write, with no verify-and-rewrite round trip. If a unit needs the lane to read a gate result and correct itself, send it to bifrost-granite (Lane B) or bifrost-t2-gemma4 (Lane A). When a run here ends BLOCKED, run the seeded gate by hand before discarding the artifact -- it may be complete.",
-          "evidence": "F:\\Documents\\AI_Cloud\\inhouse\\coordination\\pending\\OUTCOME-stack1-U1-U2-dispatched-2026-10-08.md; run_brief logs 20261008_095633202279 and 20261008_100216134978; gate C:\\Temp\\r27-laneC\\gate_kb_dup_report.py"
+          "evidence": "private dispatch record of 2026-10-08; run_brief logs 20261008_095633202279 and 20261008_100216134978; gate gate_kb_dup_report.py"
         }
       ],
       "_note": "SWITCHED 2026-09-12 (signed John): tier 1a-hearth now serves qwen3.5-4b-32k:latest @32768 on the same host. vram_gb 3.78 = /api/ps at 32768, 100% GPU, with nomic 0.30 co-resident. tok_s 35.3 = median of 3 warm calls, 254-258 generated tokens each, think off (generation rate, not prefill; prefill measured 155 tok/s on a 12.7k-token prompt). cold_load_s is null ON PURPOSE: measuring it needs an unload, and John's minimize-swaps rule keeps this model resident. The 9b figures below (5.53 / 28.2 / 26.7 @8192) are the PREVIOUS pin. T1A-RECONCILE 2026-07-17: aligned to fleet_config active_model + live (bifrost-1a-hearth-mistral:latest, the 2026-07-09 fleet-merged migration). Prior 2026-07-07 qwen3:8b->ministral-8b-tekken step was superseded by the mistral migration; registry was one migration behind. Pinned keep_alive=-1 ctx 8192 (5.9GB 100% GPU alone, MAX_LOADED=1). Daytime tool leaf + overnight Session-O council + HA. MEASURED 2026-09-04 on the host named above: unload, timed load for cold_load_s, /api/ps for vram_gb, then a second warm call with a unique nonce for tok_s (generation rate, not prefill). Not copied from any other row. This is the PRODUCTION tier-1a incumbent and it had no measured numbers at all until now. Note it generates at 65.3 tok/s against the 9b candidate's 28.2 -- more than twice the token rate -- yet loses on end-to-end task latency (113.8s vs 60.4s median, n=100 each). The candidate is faster per TASK, not per token. PROMOTED 2026-09-04: tier 1a-hearth now serves qwen3.5-9b:latest (block-52 result, signed John), so this row moves with it. Values re-stated from the 2026-09-04 campaign measurement of the 9b on Hearth at num_ctx 8192. NOTE this row was ALREADY stale before the promotion: it named bifrost-1a-hearth-mistral:latest while the tier had served ministral-8b-tekken:latest since the 2026-08-25 repoint (45dbe6b). The 2026-09-04 model-string audit did not flag it, so that audit was not exhaustive -- treat its 8 rows as a floor, not a census."
@@ -513,28 +513,6 @@
     },
     {
       "alias": "bifrost-cloud",
-      "model": null,
-      "tier": null,
-      "host": null,
-      "port": null,
-      "tool_calls": null,
-      "ctx_len": null,
-      "vram_gb": null,
-      "tok_s": null,
-      "cold_load_s": null,
-      "profile_tags": [
-        "cloud",
-        "escalation-only"
-      ],
-      "keep_alive_override": null,
-      "quantum_amenable": false,
-      "confidence": null,
-      "outcome_history": [],
-      "classification": "cloud",
-      "_note": "Cloud/remote API alias; not local-hosted. tool_calls/ctx_len unmeasured (honest gap, 2026-06-24)."
-    },
-    {
-      "alias": "bifrost-gemini",
       "model": null,
       "tier": null,
       "host": null,

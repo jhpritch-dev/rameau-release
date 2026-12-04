@@ -1,0 +1,44 @@
+exit=0
+pass leak=- -                  'const token = await getToken();'
+pass leak=- -                  'let token = await fetchToken(url)'
+pass leak=- -                  'const password = await bcrypt.hash(pw, 10)'
+pass leak=- -                  'token: process.env.TOKEN'
+pass leak=- -                  'password: !Ref DbPassword'
+pass leak=- -                  "token = 'Bearer ' + t"
+pass leak=- -                  '"password": "{{ .Values.pw }}"'
+pass leak=- -                  "api_key=st.secrets['x']"
+pass leak=- -                  'password: ${{ secrets.DB_PASSWORD }}'
+pass leak=- -                  '      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}'
+pass leak=- -                  'apiKey: import.meta.env.VITE_API_KEY'
+pass leak=- -                  'token := r.Header.Get("X")'
+pass leak=- -                  'PASSWORD=$(openssl rand -hex 16)'
+pass leak=- -                  'token = None'
+pass leak=- -                  "password = input('pw: ')"
+pass leak=- -                  'token = new_token'
+pass leak=- -                  'token = response.token'
+pass leak=- -                  'password = hash_password(raw)'
+pass leak=- -                  "return {'token': token}"
+pass leak=- -                  'accessToken = data.accessToken'
+pass leak=- -                  'const { token } = useAuth();'
+pass leak=- -                  'token = tokenizer.encode(text)'
+pass leak=- -                  'token = next(tokens)'
+pass leak=- -                  'secret = secrets.token_hex(32)'
+pass leak=- -                  'password=pass'
+pass leak=- -                  'Token: abc is not valid -- why?'
+pass leak=- -                  'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  ubuntu.iso'
+pass leak=- -                  'Digest: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+pass leak=- -                  'docker image id e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+pass leak=- -                  'uuid 550e8400e29b41d4a716446655440000 found'
+pass leak=- -                  'pip install torch==2.1.0+cu118'
+pass leak=- -                  'ping 8.8.8.8'
+pass leak=- -                  'mount //nas/share'
+HOLD leak=- EMAIL              'Contact support@github.com'
+HOLD leak=- EMAIL              'author: Jane <jane@gmail.com>'
+HOLD leak=- INTERNALHOST       'hostname <internal-dns-suffix> resolves via mDNS'
+HOLD leak=- INTERNALHOST       'see https://<internal-dns-suffix>/page'
+pass leak=- -                  'kubectl config set-credentials admin --token=$TOKEN'
+HOLD leak=Y KEYVALUE           'curl -u <user:pass> http://x'
+pass leak=- -                  'aws configure set aws_secret_access_key $KEY'
+5 40
+
+--- stderr (last line) ---

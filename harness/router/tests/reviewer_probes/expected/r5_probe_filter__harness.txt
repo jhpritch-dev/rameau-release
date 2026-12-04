@@ -1,0 +1,169 @@
+exit=0
+=== HOLD rows (expect kinds) ===
+OK   sk-ant                       kinds=SECRET  masked=Y residual=-
+OK   sk-proj                      kinds=SECRET  masked=Y residual=-
+OK   sk-None                      kinds=SECRET  masked=Y residual=-
+OK   legacy sk                    kinds=SECRET  masked=Y residual=-
+OK   github_pat                   kinds=SECRET  masked=Y residual=-
+OK   ghp                          kinds=SECRET  masked=Y residual=-
+OK   glpat                        kinds=SECRET  masked=Y residual=-
+OK   AIza                         kinds=SECRET  masked=Y residual=-
+OK   hf_                          kinds=SECRET  masked=Y residual=-
+OK   stripe                       kinds=SECRET  masked=Y residual=-
+OK   rk_live                      kinds=SECRET  masked=Y residual=-
+OK   slack                        kinds=SECRET  masked=Y residual=-
+OK   AKIA                         kinds=SECRET  masked=Y residual=-
+OK   ASIA                         kinds=SECRET  masked=Y residual=-
+OK   password=                    kinds=KEYVALUE  masked=Y residual=-
+OK   DB_PASSWORD                  kinds=KEYVALUE  masked=Y residual=-
+OK   DB_PASS                      kinds=KEYVALUE  masked=Y residual=-
+OK   MYSQL_PWD                    kinds=KEYVALUE  masked=Y residual=-
+OK   POSTGRES_PASSWORD:           kinds=KEYVALUE  masked=Y residual=-
+OK   passphrase                   kinds=KEYVALUE  masked=Y residual=-
+OK   client_secret                kinds=KEYVALUE  masked=Y residual=-
+OK   GITHUB_TOKEN                 kinds=KEYVALUE  masked=Y residual=-
+OK   OPENAI_API_KEY               kinds=KEYVALUE  masked=Y residual=-
+OK   AWS_SECRET_ACCESS_KEY        kinds=KEYVALUE  masked=Y residual=-
+OK   "api-key": "..."             kinds=KEYVALUE  masked=Y residual=-
+OK   clientSecret                 kinds=KEYVALUE  masked=Y residual=-
+OK   accessToken                  kinds=KEYVALUE  masked=Y residual=-
+OK   dbPassword                   kinds=KEYVALUE  masked=Y residual=-
+OK   apiToken                     kinds=KEYVALUE  masked=Y residual=-
+OK   openaiApiKey                 kinds=KEYVALUE  masked=Y residual=-
+OK   PGPASSWORD                   kinds=KEYVALUE  masked=Y residual=-
+OK   apikey                       kinds=KEYVALUE  masked=Y residual=-
+OK   php =>                       kinds=KEYVALUE  masked=Y residual=-
+OK   --password X                 kinds=KEYVALUE  masked=Y residual=-
+OK   --token=X                    kinds=KEYVALUE  masked=Y residual=-
+OK   --api-key "X"                kinds=KEYVALUE  masked=Y residual=-
+OK   password=admin               kinds=KEYVALUE  masked=Y residual=-
+OK   MYSQL_ROOT_PASSWORD=pw       kinds=KEYVALUE  masked=Y residual=-
+OK   password=1234                kinds=KEYVALUE  masked=Y residual=-
+OK   Authorization Basic          kinds=AUTHHEADER  masked=Y residual=-
+OK   Authorization Bearer         kinds=AUTHHEADER,BEARER  masked=Y residual=-
+OK   Authorization Token          kinds=AUTHHEADER  masked=Y residual=-
+OK   bare Bearer                  kinds=BEARER  masked=Y residual=-
+OK   PEM RSA                      kinds=PEM  masked=Y residual=-
+OK   PEM OPENSSH                  kinds=PEM  masked=Y residual=-
+OK   PEM PKCS8                    kinds=PEM  masked=Y residual=-
+OK   PEM ENCRYPTED                kinds=PEM  masked=Y residual=-
+OK   PGP                          kinds=PEM  masked=Y residual=-
+OK   PEM EC                       kinds=PEM  masked=Y residual=-
+OK   dburl                        kinds=DBURL  masked=Y residual=-
+OK   redis url                    kinds=DBURL  masked=Y residual=-
+OK   JWT                          kinds=JWT  masked=Y residual=-
+MISS hex41                        kinds=-
+OK   privip                       kinds=PRIVIP
+OK   link-local                   kinds=PRIVIP
+OK   cgnat                        kinds=CGNAT,PRIVIP
+OK   ula6                         kinds=PRIVIP6
+OK   tag ip                       kinds=PRIVIP
+OK   angle ip                     kinds=PRIVIP
+OK   redirect ip                  kinds=PRIVIP
+OK   underscore ip                kinds=PRIVIP
+OK   <internal-dns-suffix> url             kinds=INTERNALHOST
+OK   ssh corp                     kinds=INTERNALHOST
+OK   prose lan                    kinds=INTERNALHOST
+OK   home.arpa                    kinds=INTERNALHOST
+OK   <internal-dns-suffix> prose           kinds=INTERNALHOST
+OK   winpath                      kinds=WINPATH
+OK   winpath fwd                  kinds=WINPATH
+OK   winpath doubled              kinds=UNCPATH,WINPATH
+OK   nix                          kinds=NIXPATH
+OK   mac                          kinds=NIXPATH
+OK   unc                          kinds=UNCPATH
+OK   unc doubled                  kinds=UNCPATH
+OK   email                        kinds=EMAIL
+=== PASS rows (expect none) ===
+OK   max_tokens                   kinds=-
+OK   max_token                    kinds=-
+OK   token_type                   kinds=-
+OK   password_policy              kinds=-
+OK   secret_name                  kinds=-
+OK   bypass                       kinds=-
+OK   prose pw                     kinds=-
+OK   required                     kinds=-
+OK   inherit                      kinds=-
+OK   token=42                     kinds=-
+OK   masked                       kinds=-
+OK   pw=pw                        kinds=-
+OK   changeme                     kinds=-
+OK   your_password_here           kinds=-
+OK   ${X}                         kinds=-
+OK   {{x}}                        kinds=-
+OK   <your-token>                 kinds=-
+OK   os.environ                   kinds=-
+OK   cfg.secret                   kinds=-
+OK   useToken()                   kinds=-
+OK   API_KEY ref                  kinds=-
+OK   password == x                kinds=-
+OK   pwd path                     kinds=-
+OK   -p short                     kinds=-
+OK   40hex sha                    kinds=-
+OK   sha256 digest                kinds=-
+OK   version ==                   kinds=-
+OK   version pkg<                 kinds=-
+OK   v version                    kinds=-
+OK   ula prefix                   kinds=-
+OK   x = <internal-dns-suffix>             kinds=-
+OK   foo(<internal-dns-suffix>)            kinds=-
+OK   user path                    kinds=-
+OK   runner                       kinds=-
+OK   Public                       kinds=-
+OK   example email                kinds=-
+OK   noreply                      kinds=-
+OK   git@                         kinds=-
+OK   ssh://git@                   kinds=-
+OK   tilde                        kinds=-
+OK   root                         kinds=-
+OK   D:                           kinds=-
+=== ORDINARY developer text ===
+pass kinds=-                    'How do I set the token limit for the API? max_tokens should be 2048.'
+pass kinds=-                    'def login(user, password):\n    return auth.check(user, password)'
+pass kinds=-                    'export PATH=$PATH:/usr/local/bin'
+pass kinds=-                    'The password field must be at least 8 characters.'
+pass kinds=-                    "git commit -m 'fix token refresh'"
+pass kinds=-                    "curl -H 'Content-Type: application/json' https://api.github.com/repos/x/y"
+pass kinds=-                    'const token = await getToken();'
+pass kinds=-                    'password: str = Field(..., min_length=8)'
+pass kinds=-                    'self.token = token'
+pass kinds=-                    'token: Optional[str] = None'
+pass kinds=-                    "password = request.form['password']"
+pass kinds=-                    "SECRET_KEY = os.getenv('SECRET_KEY')"
+pass kinds=-                    "if not token: raise ValueError('missing token')"
+pass kinds=-                    'auth_token: ${{ secrets.GITHUB_TOKEN }}'
+pass kinds=-                    'docker run -e POSTGRES_PASSWORD=$POSTGRES_PASSWORD postgres'
+pass kinds=-                    "localStorage.setItem('token', token)"
+pass kinds=-                    "headers = {'Authorization': f'Bearer {token}'}"
+pass kinds=-                    'The secret: keep functions small.'
+pass kinds=-                    'resetToken: string;'
+pass kinds=-                    'csrf_token = generate_csrf()'
+pass kinds=-                    'pagination: nextPageToken: string'
+pass kinds=-                    'Use kubectl get pods -n kube-system'
+pass kinds=-                    'server listening on 0.0.0.0:8080'
+pass kinds=-                    'ls ~/projects && cd ~/projects/app'
+pass kinds=-                    'In React, use useState and useEffect.'
+pass kinds=-                    "access_token = response.json()['access_token']"
+HOLD kinds=KEYVALUE             'password=hunter2 is a famous example'
+HOLD kinds=KEYVALUE             'token=abc123'
+pass kinds=-                    'api_key: sk-xxxxxxxx'
+pass kinds=-                    'id_token: <jwt>'
+pass kinds=-                    'passwd: x'
+pass kinds=-                    '"password": "",'
+pass kinds=-                    'Password: '
+pass kinds=-                    'token: string'
+pass kinds=-                    'password = getpass.getpass()'
+pass kinds=-                    'AUTH_TOKEN="$(cat /run/secrets/token)"'
+pass kinds=-                    "secret_key_base: <%= ENV['SECRET_KEY_BASE'] %>"
+HOLD kinds=INTERNALHOST         'The lan party is at <internal-dns-suffix> tonight'
+pass kinds=-                    'import threading; <internal-dns-suffix>()'
+pass kinds=-                    'spring.datasource.password=${DB_PASS}'
+pass kinds=-                    'token = jwt.encode(payload, key)'
+pass kinds=-                    'passwordless login with magic links'
+pass kinds=-                    "client_secret: 'YOUR_CLIENT_SECRET'"
+HOLD kinds=KEYVALUE             'password: hunter2'
+pass kinds=-                    'my token is: abcdef'
+pass kinds=-                    'pass: true'
+ordinary held: 4/46
+
+--- stderr (last line) ---

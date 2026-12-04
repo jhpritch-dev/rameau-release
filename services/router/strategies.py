@@ -6,7 +6,7 @@ Streams local draft to the user, then runs a confidence gate:
   - LOW confidence  → stream cloud review after separator
 
 Provider selection by band (when review triggers):
-  COMPLEX   → Gemini (deep context)  
+  COMPLEX   → Claude (3-gemini retired in v1.1)  
   FRONTIER  → Claude (compliance, frontier reasoning)
 
 Floor: TWO_PASS only activates on COMPLEX+ bands. MODERATE stays
@@ -37,6 +37,27 @@ log = logging.getLogger("bifrost.two_pass")
 # ---------------------------------------------------------------------------
 
 PASS_SEPARATOR = "\n\n---\n\n"
+
+
+def sse_finish_reason(line: str) -> str | None:
+    """The finish_reason carried by one SSE line, or None (no choices, not JSON, [DONE]).
+
+    TWO_PASS used to end every reply with finish_reason "stop", so a draft or review cut off
+    at max_tokens ("length") reached the client as a complete answer. The backend's own
+    value is now forwarded; "stop" stays the fallback when a backend sends none.
+    """
+    if not line.startswith("data: "):
+        return None
+    data = line[len("data: "):].strip()
+    if not data or data == "[DONE]":
+        return None
+    try:
+        obj = json.loads(data)
+        choices = obj.get("choices") or []
+        fr = choices[0].get("finish_reason") if choices else None
+    except (ValueError, AttributeError, IndexError, TypeError):
+        return None
+    return fr if isinstance(fr, str) and fr else None
 
 
 def make_sse_chunk(content: str, finish_reason: str | None = None) -> str:
@@ -134,6 +155,20 @@ def confidence_gate(
 # Two-pass streaming generator
 # ---------------------------------------------------------------------------
 
+def _review_refusal(messages: list[dict], draft_text: str) -> str | None:
+    """Why the cloud review must not run, or None. rc8 (review 7, B1 + S6)."""
+    from config import mode_is_offline
+    import privacy_filter
+    if mode_is_offline(settings.current_mode):
+        return "offline mode"
+    if privacy_filter.leak_enforce_enabled():
+        probe = list(messages) + ([{"role": "assistant", "content": draft_text}] if draft_text else [])
+        kinds = privacy_filter.credential_kinds(probe)
+        if kinds:
+            return "leak check: " + ",".join(kinds)
+    return None
+
+
 async def two_pass_stream(
     messages: list[dict],
     band: ComplexityBand,
@@ -167,6 +202,8 @@ async def two_pass_stream(
     # Emit pass 1 header
     yield make_sse_chunk(f"📝 **Local Draft** ({local_tier.value}):\n\n")
 
+    draft_fr = None
+    review_fr = None
     try:
         draft_stream = await asyncio.wait_for(
             ollama_chat_completion(
@@ -180,6 +217,7 @@ async def two_pass_stream(
         )
 
         async for line in draft_stream:
+            draft_fr = sse_finish_reason(line) or draft_fr
             content = extract_content_from_sse(line)
             if content:
                 if draft_first_token is None:
@@ -228,7 +266,7 @@ async def two_pass_stream(
                 f"draft_tier={local_tier.value} review=SKIPPED "
                 f"gate={gate_reason} total={total_ms:.0f}ms"
             )
-            yield make_sse_chunk("", finish_reason="stop")
+            yield make_sse_chunk("", finish_reason=draft_fr or "stop")
             yield "data: [DONE]\n\n"
             return
 
@@ -236,6 +274,19 @@ async def two_pass_stream(
     else:
         gate_reason = "draft_failed" if draft_skipped else "empty_draft"
         log.info(f"GATE: FAIL — {gate_reason}, escalating to {review_provider}")
+
+    # --- rc8 (review 7, B1/S6): the review is a CLOUD send, so it answers the same questions every
+    # cloud dispatch does, at the moment it would happen: not in an offline mode (the mode can change
+    # while the draft streams), and not with a credential in what would be sent (the leak check that
+    # dispatch_to_tier applies -- this call does not go through dispatch_to_tier). Refused -> the draft
+    # stands, unreviewed; nothing leaves the machine.
+    _refusal = _review_refusal(messages, draft_text if not draft_skipped else "")
+    if _refusal is not None:
+        log.info(f"REVIEW: refused ({_refusal}); draft delivered unreviewed")
+        yield make_sse_chunk(f"\n\n🔒 *Cloud review not used ({_refusal}). Draft above is unreviewed.*\n")
+        yield make_sse_chunk("", finish_reason=draft_fr or "stop")
+        yield "data: [DONE]\n\n"
+        return
 
     # --- Separator ---
     yield make_sse_chunk(PASS_SEPARATOR)
@@ -280,6 +331,7 @@ async def two_pass_stream(
             )
 
         async for line in review_stream:
+            review_fr = sse_finish_reason(line) or review_fr
             content = extract_content_from_sse(line)
             if content:
                 if review_first_token is None:
@@ -289,6 +341,9 @@ async def two_pass_stream(
     except Exception as e:
         log.error(f"REVIEW: {review_provider} failed ({type(e).__name__}: {e})")
         yield make_sse_chunk(f"\n\n⚠️ *Review failed: {type(e).__name__}. Draft above is unreviewed.*\n")
+        # v1.1-rc2 (review NIT): the answer the caller holds is now the unreviewed draft, so it ends
+        # the way the draft ended -- a draft cut off at "length" must not be reported as "stop".
+        review_fr = review_fr or draft_fr
 
     review_ms = (time.time() - t_review_start) * 1000
     review_ttft = ((review_first_token - t_review_start) * 1000) if review_first_token else 0
@@ -305,7 +360,7 @@ async def two_pass_stream(
     )
 
     # Final SSE terminator
-    yield make_sse_chunk("", finish_reason="stop")
+    yield make_sse_chunk("", finish_reason=review_fr or "stop")
     yield "data: [DONE]\n\n"
 
 

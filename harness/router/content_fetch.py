@@ -133,6 +133,9 @@ async def fetch_top(urls, max_pages: int = 2, per_page_chars: int = 4000) -> lis
     non-thin). Skips blocked/disallowed/thin/errored pages. Never raises to the caller path
     (individual failures are swallowed; caller treats [] as "no fetched content").
     """
+    import offline_guard
+    if offline_guard.refusal():
+        return []           # rc8 (review 7, B5): offline / air-gapped -> no outbound request
     out: list[dict] = []
     seen_hosts: set = set()
     for url in urls:

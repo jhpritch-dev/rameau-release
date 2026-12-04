@@ -1,0 +1,6 @@
+exit=0
+['cloud', 'local'] -> get(): 'cloud' getlist(): ['cloud', 'local'] decision on clean prompt: None
+['local', 'cloud'] -> get(): 'local' getlist(): ['local', 'cloud'] decision on clean prompt: directed:local
+['cloud, local'] -> get(): 'cloud, local' getlist(): ['cloud, local'] decision on clean prompt: directed:local
+
+--- stderr (last line) ---

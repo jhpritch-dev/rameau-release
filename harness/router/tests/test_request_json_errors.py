@@ -67,6 +67,10 @@ BARE = [
 
 @pytest.fixture
 def client(monkeypatch):
+    # v1.1-rc4 (review 3, NIT): main.py builds its scoped-key table (_SCOPED_KEYS) from the environment
+    # at IMPORT time. With BIFROST_API_KEY_ADMIN set in the shell the /fleet/load cases 401'd before
+    # reaching the JSON check this file tests. Isolate them from whatever the shell holds.
+    monkeypatch.setattr(main, "_SCOPED_KEYS", {})
     monkeypatch.setattr(main.settings, "bifrost_api_key_inference", "", raising=False)
     monkeypatch.setattr(main.settings, "bifrost_api_key_autopilot", "", raising=False)
     monkeypatch.setattr(main, "_CONTROL_TOKEN", CONTROL)

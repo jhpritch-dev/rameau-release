@@ -1,0 +1,11 @@
+exit=0
+content str                  hold_kinds=['SECRET']  secret_reached_cloud=False
+content text part            hold_kinds=['SECRET']  secret_reached_cloud=False
+tool_call args str           hold_kinds=['SECRET']  secret_reached_cloud=False
+tool_call args OBJECT        hold_kinds=['SECRET']  secret_reached_cloud=False
+nested tool_result block     hold_kinds=['SECRET']  secret_reached_cloud=False
+message name                 hold_kinds=['SECRET']  secret_reached_cloud=False
+tools definition             hold_kinds=['SECRET']  secret_reached_cloud=False
+
+--- stderr (last line) ---
+<time> [WARNING] bifrost.router: EGRESS_GATE: masked 1 credential(s) before cloud tier=3-claude (request would have leaked a secret to the cloud)

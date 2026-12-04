@@ -44,6 +44,8 @@ COPIES = [
     ("shared/resolver.py", "services/router/shared/resolver.py"),
     ("harness/router/checks.py", "services/shell-mcp/checks.py"),
     ("harness/router/bifrost_shell_static.py", "services/shell-mcp/bifrost_shell_static.py"),
+    ("harness/router/privacy_filter.py", "services/router/privacy_filter.py"),
+    ("harness/router/egress_shapes.py", "services/router/egress_shapes.py"),
 ]
 
 
@@ -81,10 +83,11 @@ def _in_image_layout(snippet, env_extra=None):
     env.update(env_extra or {})
     prelude = (
         "import sys, json\n"
-        "sys.path.insert(0, %r)\n" % str(SHIPPED)
+        "_ng = {}; exec(compile(open(%r, encoding='utf-8').read(), 'netguard', 'exec'), _ng); _ng['install']()\n"
+        "sys.path.insert(0, %r)\n" % (str(ROOT / "shared" / "netguard.py"), str(SHIPPED))
     )
     proc = subprocess.run(
-        [sys.executable, "-I", "-c", prelude + snippet],
+        [sys.executable, "-I", "-B", "-c", prelude + snippet],
         capture_output=True, text=True, env=env, timeout=120,
     )
     assert proc.returncode == 0, (

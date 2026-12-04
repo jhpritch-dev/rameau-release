@@ -69,10 +69,11 @@ sample, loader, test or schema for any of the four, so no field of any of them c
 established — and an invented field would be worse than an acknowledged gap, because the next
 reader builds against it. Each file records, in `_`-prefixed prose keys, what the repository
 does establish (its mount path, how it is read, that `fleet_config.json` re-reads on mtime)
-and what it does not. **Copying them into `config/` will not start the router.** What they do
-buy you is that the bind mounts in `compose.yaml` have real files to point at: Docker creates
-an empty *directory* at a missing bind source, so a missing file mounts a directory onto
-`/app/fleet_config.json` and surfaces as an `IsADirectoryError` a long way from its cause.
+and what it does not. **The router image does not read them** (`services/router` has no reader
+for any of the four; it starts and answers `/health` without them). What copying them buys you is
+that the bind mounts in `compose.yaml` have real files to point at: Docker creates an empty
+*directory* at a missing bind source. The published source (`harness/router/`) does read
+`fleet_config.json`, and a directory mounted at its path surfaces there as an `IsADirectoryError`.
 
 Everything below is correct for the point at which those land.
 
@@ -240,18 +241,18 @@ for f in *.example.json; do cp "$f" "${f%.example.json}.json"; done
 ```
 
 The four are `fleet_config.json`, `capability_registry.json`, `capability_profiles.json` and
-`bifrost_shell_policy.json`. Each is read as `Path(__file__).parent / "<name>.json"`, so
-`compose.yaml` mounts them one file at a time to exact paths rather than mounting a directory
-— a directory mounted onto `/app` would shadow the application code.
+`bifrost_shell_policy.json`. The published source reads them as `Path(__file__).parent /
+"<name>.json"`, so `compose.yaml` mounts them one file at a time to exact paths rather than
+mounting a directory — a directory mounted onto `/app` would shadow the application code.
 
-The copies you just made are **placeholders with no schema in them** and will not start the
-router — see "One thing is still not ready" above. `.gitignore` excludes
+The copies you just made are **placeholders with no schema in them**. The router image does not
+read them — see "One thing is still not ready" above. `.gitignore` excludes
 `config/*.json` while keeping `config/*.example.json` tracked, because your copies describe
 your fleet and the examples describe nothing.
 
-They are mounted read-only, so the container cannot drift from what you edited.
-`fleet_config.json` re-reads on mtime change on every request, so editing it re-tiers a
-**running** router with no restart.
+They are mounted read-only, so the container does not drift from what you edited. In the
+published source `fleet_config.json` re-reads on mtime change, so editing it re-tiers a
+**running** router with no restart; the image's tiers are in `services/router/config.py`.
 
 **4. A bearer token for the shell-MCP service.**
 
@@ -280,6 +281,14 @@ To keep it elsewhere, set `RAMEAU_SHELL_MCP_TOKEN_FILE` to an absolute path.
 **If the file does not exist when the stack starts, Docker creates a DIRECTORY at that bind
 path** and the server then fails on an unreadable token rather than a missing one. The
 message is confusing for a simple cause, so: create the file first.
+
+**5. Two router settings, in `.env` (both are in the example files, commented out).**
+
+- `BIFROST_CONTROL_TOKEN`: `POST /mode`, `POST /strategy` and `/review on|off` (and the Arbiter's
+  writes) need the header `X-Bifrost-Control` with this value. Unset, they answer 503 -- closed,
+  so the router still runs, but you cannot change its mode over the API. Use a long random value.
+- `BIFROST_OFFLINE_ALLOW_HOSTS`: comma-separated hosts the router may still reach in an offline
+  mode or under the air gap, besides loopback and the configured local tiers and services.
 
 ## Bring it up
 

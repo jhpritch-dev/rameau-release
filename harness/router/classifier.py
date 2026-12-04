@@ -66,7 +66,14 @@ class ClassificationResult:
 
 _WEB_SEARCH_TEMPORAL = re.compile(
     r'\b(latest|current|today|tonight|this (week|month|year)|yesterday|'
-    r'right now|as of|breaking|news|headlines|top stor(y|ies)|score|weather|price|stock|'
+    r'right now|as of|breaking|headlines|top stor(y|ies)|score|weather|price|stock|'
+    # 2026-11-07: `news` was a BARE alternative here and matched the figurative
+    # idiom "whether READY is good news is not its business" in a code-audit
+    # brief, which made main.py inject a date-line system message that DISPLACED
+    # the serving model's baked SYSTEM. Qualified rather than deleted so a real
+    # news ask still fires: `latest|current|today|breaking|recently` above already
+    # carry the common phrasings, and these add the ones they miss.
+    r'(latest|breaking|current|todays|today.s) news|news (on|about|regarding)|any news|'
     r'who (is|are|won|leads)|what (is the|are the) current|'
     r'recently|just announced|released today|on this date|trending|standings)\b',
     re.IGNORECASE,

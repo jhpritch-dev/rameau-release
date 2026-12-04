@@ -662,7 +662,42 @@ def describe(host: str = "loopback") -> str:
             lines.append("#   only needed for: %s" % spec.required_for)
         lines.append("%s=%s" % (spec.env, value))
         lines.append("")
+    lines.extend(SETTINGS_BLOCK)
     return "\n".join(lines)
+
+
+# Router SETTINGS that are not endpoints (v1.1.0, rc5): the same in both profiles. Only a setting whose
+# shipped value should be visible in an operator's env file goes here, with the value the router uses
+# when it is unset -- so copying the file changes nothing, and the line shows where to turn it off.
+SETTINGS = {
+    "BIFROST_EGRESS_LEAK_ENFORCE": "1",
+}
+SETTINGS_BLOCK = [
+    "# --- router settings (not endpoints) ---",
+    "#",
+    "# egress leak check (v1.1.0): never send a cloud tier a payload that still",
+    "# carries a credential -- refused requests are held (served locally, or 503",
+    "# EGRESS_HOLD_NO_LOCAL_TIER). ON by default; 0 turns refusal into a log line.",
+    "BIFROST_EGRESS_LEAK_ENFORCE=1",
+    "",
+    "# privacy filter (v1.1.0) -- see README, \"Keeping private requests local\".",
+    "# Unset means: filter on, no private terms, no exempt sources.",
+    "#BIFROST_PRIVACY_FILTER=off",
+    "#BIFROST_PRIVACY_TERMS=",
+    "#BIFROST_PRIVACY_EXEMPT_SOURCES=",
+    "",
+    # rc13 (review A): two settings SECURITY.md and the README tell operators to set, missing from the examples.
+    "# control token (v1.1.0): POST /mode, POST /strategy, /review on|off and the",
+    "# Arbiter's writes need the header X-Bifrost-Control with this value. Unset,",
+    "# those endpoints answer 503 (closed). Use a long random value.",
+    "#BIFROST_CONTROL_TOKEN=",
+    "",
+    "# offline allow-list (v1.1.0): extra hosts the router may reach while offline",
+    "# or air-gapped, comma-separated, besides loopback and the configured local",
+    "# tiers and services. See README, \"Outbound clients\".",
+    "#BIFROST_OFFLINE_ALLOW_HOSTS=",
+    "",
+]
 
 
 GENERATED = (

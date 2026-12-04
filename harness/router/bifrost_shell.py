@@ -218,7 +218,7 @@ _SB_REPO_ROOTS = {
     # root is what actually grants reach, not the docker -v line.
     #
     # The corpus is a snapshot of the WORKING TREE only; .git is never shipped, because
-    # the inhouse repo has credentials in its history. _SB_DIR_DENY, _sb_name_is_secret
+    # the private docs repo has credentials in its history. _SB_DIR_DENY, _sb_name_is_secret
     # and _sb_redact all still apply on top of that, unchanged.
     "coordination": Path("/repos/coordination"),
 }
@@ -237,7 +237,7 @@ _SB_DIR_DENY = {".git", ".ssh", ".gnupg", ".aws", "secrets", "node_modules",
 # dirs_skipped so a caller is never silently given a partial corpus.
 _SB_WALK_SKIP = {"logs", ".mypy_cache", ".pytest_cache", ".ruff_cache",
                  # 2026-09-09: historical Kilo run-logs. Measured in bifrost-shell-mcp:v11
-                 # over the production bind mount: 12,289 of autoagent's 18,556 enumerated
+                 # over the production bind mount: 12,289 of the orchestrator repo's 18,556 enumerated
                  # files (-66.2%) and 2,947 of its 3,179 visited directories (-92.7%),
                  # cutting one 0-match grep_repo call from ~198s to ~39s. Zero files under
                  # them carry a code extension -- they are .md/.log run-logs.
@@ -251,13 +251,13 @@ _SB_GREP_MAX = 100
 # Matches are COLLECTED up to _SB_GREP_MAX, but COUNTING continues past it so a caller gets a
 # denominator instead of a meaningless "100". Counting is NOT free -- it turns an early exit
 # into a full scan (measured 2026-09-05: 0.16s -> 7.46s on bifrost-router, 0.07s -> 162.5s on
-# autoagent, which alone would breach the 200s AUTOPILOT_LEG_INNER_TIMEOUT). So the count
+# the orchestrator repo, which alone would breach the 200s AUTOPILOT_LEG_INNER_TIMEOUT). So the count
 # phase is bounded by a wall-clock budget; when it expires total_matches is declared a LOWER
 # BOUND (total_matches_exact False) rather than being passed off silently as a total.
 _SB_GREP_COUNT_BUDGET_S = 20.0
 # 2026-09-09: bounds the WHOLE scan, not just the post-100-match count phase. The budget
 # below is armed only inside the >=_SB_GREP_MAX branch, so a query that never reaches 100
-# matches had no bound at all -- measured in bifrost-shell-mcp:v11, a 0-match autoagent
+# matches had no bound at all -- measured in bifrost-shell-mcp:v11, a 0-match orchestrator-repo
 # scan read all 18,554 files in 170s with nothing watching the clock, while a >100-match
 # scan on the same corpus was stopped at 2,706 files in 20.1s. A 0-match query is the one
 # that MUST read the entire corpus, so it is the one that most needs a deadline.
@@ -284,11 +284,11 @@ _SB_SECRET_CONTENT = [
     # every credential on this fleet is written, walked past it: K3S_TOKEN,
     # OPENROUTER_API_KEY, ANTHROPIC_API_KEY, TELEGRAM_BOT_TOKEN all LEAKED into tool output
     # that feeds a model. The name may sit INSIDE an identifier, so match it there. Same
-    # fault and same fix as the pre-push gate (autoagent 7d4c33a); shapes mirrored from
+    # fault and same fix as the pre-push gate (orchestrator repo 7d4c33a); shapes mirrored from
     # coordination/canary/secret_shapes.py.
     #
     # `token(?!s)`: the PLURAL is a COUNT, not a credential. Without it this table redacts
-    # max_tokens= / prompt_tokens / n_cache_tokens -- measured +26 lines on the autoagent
+    # max_tokens= / prompt_tokens / n_cache_tokens -- measured +26 lines on the orchestrator
     # working tree, nearly all legitimate Python a model then cannot read. With it, +9.
     #
     # NO placeholder filter here, unlike secret_shapes.py, and that divergence is
@@ -449,7 +449,7 @@ def _sb_commit_total(root: Path):
     """Commits on HEAD, or None if it cannot be determined.
 
     Measured 2026-09-07: `git log -2` and a two-commit repo are byte-identical in this
-    tool's result, so the lane model reported autoagent as having 2 commits against a
+    tool's result, so the lane model reported the orchestrator repo as having 2 commits against a
     true 832 -- the caller's own bound read back as the total. grep_repo returns
     total_matches and list_dir returns total for exactly this reason; the git tools were
     missed. rev-list is read-only, list-form, and scoped to an allow-listed root like
@@ -480,7 +480,7 @@ async def git_status(repo: str = "bifrost-router") -> str:
     if not root.exists():
         return f"[not found: repo '{repo}' (is the repo mount present?)]"
     # NOTE (measured 2026-08-04): this repo is mounted :ro from Windows and `git status`
-    # costs ~20s on autoagent (3133 tracked files) -- it is stat latency across the bind
+    # costs ~20s on the orchestrator repo (3133 tracked files) -- it is stat latency across the bind
     # mount, NOT index writes. A writable GIT_INDEX_FILE cache was tried and made no
     # difference (warm 19s vs cold 20s), so it was removed rather than left as dead
     # complexity plus a read-write mount. Hence the generous timeout below.
@@ -1066,7 +1066,7 @@ async def quantum_circuit_test(x_vector: str = "1,1,1,1,1,1,1,1") -> str:
 # (Phases 1-3). This tool inherits those guardrails (it does not rebuild them): it lands a
 # throwaway pod in that namespace, runs the code FAIL-CLOSED (payload runs only after egress
 # deny-all is CONFIRMED -- guards the kube-router new-pod reconcile race), captures output,
-# and always deletes the pod. Mirrors autoagent/sandbox_exec.py (proven 2026-07-04).
+# and always deletes the pod. Mirrors the orchestrator's sandbox_exec.py (proven 2026-07-04).
 # ---------------------------------------------------------------------------
 
 _SANDBOX_NS = "sandbox"

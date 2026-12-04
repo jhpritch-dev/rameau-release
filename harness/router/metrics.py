@@ -179,7 +179,7 @@ class MetricsCollector:
             ACTIVE_MODE.labels(mode=m).set(0)
         ACTIVE_MODE.labels(mode=mode).set(1)
 
-    def set_info(self, mode: str, profile: str, version: str = "1.0.0", commit: str = "unknown"):
+    def set_info(self, mode: str, profile: str, version: str = "unknown", commit: str = "unknown"):
         """Set router info metric."""
         ROUTER_INFO.info({
             "mode": mode,

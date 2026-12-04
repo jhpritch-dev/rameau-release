@@ -34,6 +34,7 @@ from review_prompts import (build_review_prompt, get_review_provider,
 from backends.ollama import ollama_chat_completion
 from backends.openai_compat import openai_compat_chat_completion
 from backends.anthropic import anthropic_chat_completion
+from degenerate import sse_finish_reason
 import airgap
 import egress_guard
 
@@ -122,7 +123,11 @@ async def collect_sse(gen: AsyncIterator[str], model_label: str) -> dict:
     """
     parts: list[str] = []
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    finish = None
     async for line in gen:
+        _fr = sse_finish_reason(line)
+        if _fr:
+            finish = _fr
         content = extract_content_from_sse(line)
         if content:
             parts.append(content)
@@ -142,7 +147,7 @@ async def collect_sse(gen: AsyncIterator[str], model_label: str) -> dict:
         "choices": [{
             "index": 0,
             "message": {"role": "assistant", "content": "".join(parts)},
-            "finish_reason": "stop",
+            "finish_reason": finish or "stop",
         }],
         "usage": usage,
     }
@@ -256,6 +261,7 @@ async def two_pass_stream(
     local_tier: Tier,
     temperature: float = 0.7,
     max_tokens: int | None = None,
+    egress_hold: str | None = None,
 ) -> AsyncIterator[str]:
     """
     Generator that streams both passes to the user:
@@ -284,6 +290,8 @@ async def two_pass_stream(
     # Emit pass 1 header
     yield make_sse_chunk(f"📝 **Local Draft** ({local_tier.value}):\n\n")
 
+    draft_fr = None
+    review_fr = None
     try:
         draft_stream = await asyncio.wait_for(
             ollama_chat_completion(
@@ -297,6 +305,7 @@ async def two_pass_stream(
         )
 
         async for line in draft_stream:
+            draft_fr = sse_finish_reason(line) or draft_fr
             content = extract_content_from_sse(line)
             if content:
                 if draft_first_token is None:
@@ -345,7 +354,7 @@ async def two_pass_stream(
                 f"draft_tier={local_tier.value} review=SKIPPED "
                 f"gate={gate_reason} total={total_ms:.0f}ms"
             )
-            yield make_sse_chunk("", finish_reason="stop")
+            yield make_sse_chunk("", finish_reason=draft_fr or "stop")
             yield "data: [DONE]\n\n"
             return
 
@@ -356,6 +365,18 @@ async def two_pass_stream(
 
     # C123 (2026-10-13): the air gap refuses the cloud review. Checked after the draft and the
     # gate, so a POST /airgap flip during the draft counts; the draft is delivered as final.
+    # v1.1-rc3 (review 2, B-2): a held request never reaches the cloud reviewer. main.py already keeps a
+    # held request out of TWO_PASS; this is the generator refusing on its own, so a caller that reaches it
+    # some other way cannot send the original messages to the cloud. Delivered like the air-gap refusal.
+    if review_kind != "local" and egress_hold:
+        log.warning(f"EGRESS_HOLD: path=two_pass cloud review on {review_provider} refused ({egress_hold}); "
+                    f"draft delivered unreviewed")
+        yield make_sse_chunk("\n\n*Cloud review refused: this request is held local. "
+                             "The draft above is unreviewed.*\n")
+        yield make_sse_chunk("", finish_reason=draft_fr or "stop")
+        yield "data: [DONE]\n\n"
+        return
+
     if review_kind != "local" and airgap.air_gapped():
         log.warning(f"AIR_GAPPED_BLOCK: path=two_pass cloud review on {review_provider} refused; "
                     f"draft delivered unreviewed")
@@ -366,7 +387,7 @@ async def two_pass_stream(
             f"COMPLETE: strategy=TWO_PASS band={band.value} "
             f"draft_tier={local_tier.value} review=AIR_GAPPED total={total_ms:.0f}ms"
         )
-        yield make_sse_chunk("", finish_reason="stop")
+        yield make_sse_chunk("", finish_reason=draft_fr or "stop")
         yield "data: [DONE]\n\n"
         return
 
@@ -399,13 +420,15 @@ async def two_pass_stream(
             # 2026-10-13 audit: this cloud call never passed main.dispatch_to_tier, the only place
             # cloud-bound messages were masked. Same one-way credential gate and the same C114
             # leak report (counts only; enforcement stays the C114 review's decision), here.
-            review_messages, _eg_map, _eg_n = egress_guard.sanitize_messages_secrets(review_messages)
+            # v1.1.0 (rc5): the one outbound gate (mask every string, leak report, refuse when the leak check
+            # is enforced -- the default). A refusal raises EgressLeakRefused into the except below: the draft
+            # is delivered unreviewed and nothing is sent.
+            review_messages, _eg_tools, _eg_n, _eg_leak = egress_guard.gate_cloud_payload(review_messages)
             if _eg_n:
                 log.warning(f"EGRESS_GATE: masked {_eg_n} credential(s) before the TWO_PASS cloud review")
-            _eg_leak = egress_guard.outbound_leak_report(review_messages, _eg_map)
             if _eg_leak["leaked"] or _eg_leak["residual"]:
                 log.error(f"EGRESS_LEAK_CHECK: path=two_pass leaked={_eg_leak['leaked']} "
-                          f"residual={_eg_leak['residual']} (counts only)")
+                          f"residual={_eg_leak['residual']} (counts only; enforce=off)")
 
         # Dispatch to the right cloud backend
         if review_kind == "local":
@@ -435,6 +458,7 @@ async def two_pass_stream(
             )
 
         async for line in review_stream:
+            review_fr = sse_finish_reason(line) or review_fr
             content = extract_content_from_sse(line)
             if content:
                 if review_first_token is None:
@@ -444,6 +468,9 @@ async def two_pass_stream(
     except Exception as e:
         log.error(f"REVIEW: {review_provider} failed ({type(e).__name__}: {e})")
         yield make_sse_chunk(f"\n\n⚠️ *Review failed: {type(e).__name__}. Draft above is unreviewed.*\n")
+        # v1.1-rc2 (review NIT): the answer the caller holds is now the unreviewed draft, so it ends
+        # the way the draft ended -- a draft cut off at "length" must not be reported as "stop".
+        review_fr = review_fr or draft_fr
 
     review_ms = (time.time() - t_review_start) * 1000
     review_ttft = ((review_first_token - t_review_start) * 1000) if review_first_token else 0
@@ -460,7 +487,7 @@ async def two_pass_stream(
     )
 
     # Final SSE terminator
-    yield make_sse_chunk("", finish_reason="stop")
+    yield make_sse_chunk("", finish_reason=review_fr or "stop")
     yield "data: [DONE]\n\n"
 
 
@@ -644,6 +671,7 @@ async def pipeline_stream(
     user_prompt = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
     carried = list(messages)
     last_text = ""
+    last_fr = None
     stages_run = 0
     gate_reason = "not_evaluated"
     stage_rows: list[dict] = []
@@ -676,6 +704,7 @@ async def pipeline_stream(
             chunks: list[str] = []
             stage_in = 0
             stage_out = 0
+            stage_fr = None
 
             if idx > 1:
                 yield make_sse_chunk(PASS_SEPARATOR)
@@ -693,6 +722,7 @@ async def pipeline_stream(
                     timeout=settings.two_pass_local_timeout,
                 )
                 async for line in stage_stream:
+                    stage_fr = sse_finish_reason(line) or stage_fr
                     content = extract_content_from_sse(line)
                     if content:
                         if first_token is None:
@@ -752,6 +782,7 @@ async def pipeline_stream(
 
             stages_run = idx
             last_text = stage_text
+            last_fr = stage_fr
 
             if idx == len(stages):
                 gate_reason = "final_stage"
@@ -788,7 +819,7 @@ async def pipeline_stream(
         # Mirrors the final-chunk shape backends/ollama.py already emits, so a non-streaming
         # caller (collect_sse) and a streaming client both see real usage instead of the
         # zeros AUTOPILOT reports and its own comment warns not to trust.
-        yield make_sse_chunk("", finish_reason="stop", usage={
+        yield make_sse_chunk("", finish_reason=last_fr or "stop", usage={
             "prompt_tokens": total_in,
             "completion_tokens": total_out,
             "total_tokens": total_in + total_out,
@@ -966,6 +997,7 @@ async def _run_candidate(messages: list[dict], entry: dict, temperature: float,
         "n_logprobs": lp.get("count", 0),
         "tok_s": resp.get("_bifrost_tok_s"),
         "ms": (time.time() - t0) * 1000,
+        "finish_reason": ((resp.get("choices") or [{}])[0] or {}).get("finish_reason"),
     }
 
 
@@ -1071,5 +1103,5 @@ async def fanout_stream(
         "signals=%s total=%.0fms"
         % (band.value, len(entries), len(cands), winner["tier"], signals, total_ms)
     )
-    yield make_sse_chunk("", finish_reason="stop")
+    yield make_sse_chunk("", finish_reason=winner.get("finish_reason") or "stop")
     yield "data: [DONE]\n\n"

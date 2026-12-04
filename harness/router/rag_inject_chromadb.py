@@ -1,6 +1,6 @@
 """
 RAG injection for bifrost-igor (v97 Path 2).
-Opens inhouse chromadb persist dir directly (read-only), embeds query via
+Opens the knowledge-base chromadb persist dir directly (read-only), embeds query via
 Forge nomic-embed-text, retrieves top-k from configured collections.
 
 kb_runner remains canonical writer. Router is reader-only.
@@ -194,10 +194,29 @@ async def inject_kb_context_async(
     ctx_block = "\n".join(ctx_lines)
 
     if messages and messages[0].get("role") == "system":
-        new_msgs = [
-            messages[0],
-            {"role": "system", "content": ctx_block},
-        ] + messages[1:]
+        # ONE system message, MERGED -- not two. 2026-11-07: tier 2.5 is Mistral Small 4, and
+        # the GGUF chat template ollama selects for it accepts exactly one system message at
+        # index 0; a second raises "Only user, assistant and tool roles are supported, got
+        # system" as a hard HTTP 500, which the router reports to the caller as 502 after the
+        # cascade exhausts. IGOR_BASELINE has already placed a system message at index 0 by
+        # the time this runs, so inserting another one broke every bifrost-igor request that
+        # did not carry X-Bifrost-RAG-Skip: true. Harmony (gpt-oss) tolerated stacked system
+        # messages, which is why this was latent until the tier changed model.
+        #
+        # Merging is this codebase's own idiom: main.py merges at BOTH of its injection sites
+        # (IGOR_BASELINE and DATE-IN-PROMPT) rather than prepending a second message. The
+        # caller's own prompt still leads, which is what those blocks ask for too.
+        #
+        # content may be a str or a list of chunks. A str is concatenated; a list gets a text
+        # chunk APPENDED, so an image or other non-text part cannot be flattened away.
+        _head = messages[0].get("content", "")
+        if isinstance(_head, str):
+            _merged = (_head + "\n\n" + ctx_block) if _head else ctx_block
+        elif isinstance(_head, list):
+            _merged = list(_head) + [{"type": "text", "text": ctx_block}]
+        else:
+            _merged = ctx_block
+        new_msgs = [{**messages[0], "content": _merged}] + messages[1:]
     else:
         new_msgs = [{"role": "system", "content": ctx_block}] + messages
 

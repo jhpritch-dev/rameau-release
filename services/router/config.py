@@ -41,7 +41,7 @@ class Tier(str, Enum):
     T2 = "2"
     T2_5 = "2.5"
     T3_CLAUDE = "3-claude"
-    T3_GEMINI = "3-gemini"
+    T3_GEMINI = "3-gemini"   # retired in v1.1: no backend, in no cascade; kept so policy still sees it as cloud
     T3_FAST = "3-fast"
 
 
@@ -70,7 +70,7 @@ TIER_BACKENDS = {
     Tier.T1A_HEARTH: {
         "type": "ollama",
         "model": "qwen2.5-coder:7b-ctx4k",
-        "base_url": "http://192.168.x.4:11434",
+        "base_url": "http://ollama.example.invalid:11434",
     },
     Tier.T1A_INSTRUCT: {
         "type": "ollama",
@@ -96,11 +96,6 @@ TIER_BACKENDS = {
         "type": "anthropic",
         "model": "claude-sonnet-4-5-20250929",
     },
-    Tier.T3_GEMINI: {
-        "type": "openai_compat",
-        "provider": "gemini",
-        "model": "gemini-2.5-flash",
-    },
     Tier.T3_FAST: {
         "type": "openai_compat",
         "provider": "groq",
@@ -125,7 +120,7 @@ CASCADE_TABLES = {
     OperatingMode.WORKSHOP: {
         ComplexityBand.TRIVIAL:  [Tier.T1A_HEARTH, Tier.T1A_CODER],
         ComplexityBand.MODERATE: [Tier.T1A_HEARTH, Tier.T1A_CODER, Tier.T1B, Tier.T3_FAST],
-        ComplexityBand.COMPLEX:  [Tier.T3_GEMINI],
+        ComplexityBand.COMPLEX:  [Tier.T3_CLAUDE],
         ComplexityBand.FRONTIER: [Tier.T3_CLAUDE],
     },
     OperatingMode.WORKSHOP_OFFLINE: {
@@ -137,19 +132,28 @@ CASCADE_TABLES = {
     OperatingMode.CLOUD_PLUS: {
         ComplexityBand.TRIVIAL:  [Tier.T1A_HEARTH],
         ComplexityBand.MODERATE: [Tier.T1A_HEARTH, Tier.T3_FAST],
-        ComplexityBand.COMPLEX:  [Tier.T3_GEMINI],
+        ComplexityBand.COMPLEX:  [Tier.T3_CLAUDE],
         ComplexityBand.FRONTIER: [Tier.T3_CLAUDE],
     },
     OperatingMode.CLOUD_ONLY: {
         ComplexityBand.TRIVIAL:  [Tier.T3_FAST],
         ComplexityBand.MODERATE: [Tier.T3_FAST],
-        ComplexityBand.COMPLEX:  [Tier.T3_GEMINI],
+        ComplexityBand.COMPLEX:  [Tier.T3_CLAUDE],
         ComplexityBand.FRONTIER: [Tier.T3_CLAUDE],
     },
 }
 
 # Modes not explicitly listed fall back to WORKSHOP cascades
 DEFAULT_CASCADE_MODE = OperatingMode.WORKSHOP
+
+# v1.1.0-rc8 (review 7, B1): the OFFLINE modes. In an offline mode nothing is sent to a cloud tier on
+# any path -- the cascade tables above list none, and TWO_PASS (whose reviewer is a cloud provider in this
+# image) is not used. A test asserts this set is exactly the modes whose cascades list no cloud tier.
+OFFLINE_MODES = frozenset({OperatingMode.WORKSHOP_OFFLINE})
+
+
+def mode_is_offline(mode) -> bool:
+    return mode in OFFLINE_MODES
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +216,7 @@ class RouterSettings(BaseModel):
     default_strategy: RoutingStrategy = RoutingStrategy.INTERACTIVE
 
     # Broadcaster endpoint (for dynamic mode updates)
-    broadcaster_url: Optional[str] = "http://192.168.x.4:8090"
+    broadcaster_url: Optional[str] = "http://broadcaster.example.invalid:8090"
 
     # Anthropic API (Tier 3-Claude — future)
     anthropic_api_key: Optional[str] = None

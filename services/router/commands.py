@@ -175,6 +175,7 @@ async def cmd_review(
     args: list[str],
     settings: Any,
     metrics: MetricsCollector,
+    control_ok: bool = False,
 ) -> str:
     if not args or args[0].lower() == "status":
         # Show current state + real stats
@@ -224,6 +225,12 @@ async def cmd_review(
         return "\n".join(lines)
 
     action = args[0].lower()
+    if action in ("on", "off") and not control_ok:
+        # rc8 (review 7, S3): switching the strategy changes routing for every caller, and `on` sends
+        # prompts to a cloud reviewer -- the same control token POST /strategy needs.
+        return ("## 🔄 Review Mode: unchanged\n\n"
+                "Changing the review mode needs the router's control token: send the "
+                "`X-Bifrost-Control` header (BIFROST_CONTROL_TOKEN). Status is open: `/review status`.")
     if action == "on":
         settings.default_strategy = RoutingStrategy.TWO_PASS
         return (
@@ -245,7 +252,7 @@ async def cmd_review(
 # Command: /bifrost
 # ---------------------------------------------------------------------------
 
-async def cmd_bifrost(args: list[str], settings: Any) -> str:
+async def cmd_bifrost(args: list[str], settings: Any, control_ok: bool = False) -> str:
     if not args:
         profile = settings.bifrost_profile
         details = PROFILE_DETAILS.get(profile, {"models": "Unknown", "vram": "?"})
@@ -265,6 +272,12 @@ async def cmd_bifrost(args: list[str], settings: Any) -> str:
     if arg not in profile_map:
         return "Invalid argument. Use `/bifrost [light|dual|heavy]`."
 
+    if not control_ok:
+        # rc10 (review 9): a profile switch writes process-wide settings for every caller -- the same control
+        # token as /review on|off and POST /mode. Showing the profile (`/bifrost`) stays open.
+        return ("## 🔧 Bifrost Profile: unchanged\n\n"
+                "Switching the profile needs the router's control token: send the "
+                "`X-Bifrost-Control` header (BIFROST_CONTROL_TOKEN). `/bifrost` with no argument shows it.")
     new_profile = profile_map[arg]
     old_profile = settings.bifrost_profile
     settings.bifrost_profile = new_profile
@@ -477,6 +490,7 @@ async def handle_command(
     settings: Any,
     metrics: MetricsCollector,
     http_client: httpx.AsyncClient,
+    control_ok: bool = False,
 ) -> Optional[str]:
     """
     Parse and execute a slash command.
@@ -488,9 +502,9 @@ async def handle_command(
     if command == "status":
         return await cmd_status(settings, metrics, http_client)
     elif command == "review":
-        return await cmd_review(args, settings, metrics)
+        return await cmd_review(args, settings, metrics, control_ok=control_ok)
     elif command == "bifrost":
-        return await cmd_bifrost(args, settings)
+        return await cmd_bifrost(args, settings, control_ok=control_ok)
     elif command == "mode":
         return await cmd_mode(http_client)
     elif command == "cost":

@@ -67,6 +67,9 @@ async def emit_generation(event) -> None:
     try:
         if not _config():
             return
+        import offline_guard        # rc9 (review 8, S6): no trace export in an offline mode / air gap
+        if offline_guard.refusal():
+            return
 
         now = _now_iso()
         trace_id = str(uuid.uuid4())
