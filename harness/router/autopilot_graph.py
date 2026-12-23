@@ -2961,7 +2961,8 @@ async def _b3_report(assembled: str, state: dict, graph_id: str) -> None:
 
     Execution happens in execsvc, NEVER in this process. The calls and their arguments are
     model-written text; running them here would put arbitrary generated code inside the router.
-    execsvc is where the isolation, the timeout and the netpol already are.
+    execsvc is where the isolation and the timeout are. Do not assume a NetworkPolicy covers it: an
+    execsvc run as a plain container outside the cluster is selected by no pod-selector policy.
     """
     try:
         subs = (state or {}).get("subtasks") or {}

@@ -139,11 +139,14 @@ def classify(
             scores["TRIVIAL"] += 1.5
             reasons.append("no question, very short, no keywords → likely autocomplete")
 
-    # Multi-step indicators
+    # Multi-step indicators, with word boundaries: "then" does not fire inside
+    # "authentication" nor "stage" inside "backstage"/"staged"; "1."/"2."/"3." count only as a
+    # list item (string start or after whitespace, then whitespace), so "1.5", "HTTP/1.1" and
+    # "3.12" do not.
     step_patterns = [
-        r"(?:first|then|next|after that|finally|step \d)",
-        r"(?:1\.|2\.|3\.)",
-        r"(?:phase|stage|part \d)",
+        r"\b(?:first|then|next|after that|finally)\b|\bstep \d",
+        r"(?:^|\s)[123]\.(?=\s)",
+        r"\b(?:phases?|stages?)\b|\bpart \d",
     ]
     for pattern in step_patterns:
         if re.search(pattern, prompt_lower):

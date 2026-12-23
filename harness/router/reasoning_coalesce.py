@@ -61,10 +61,29 @@ def coalesce_reasoning_into_content(response: dict) -> dict:
         return response
 
     content = msg.get("content") or ""
+    truncated = _finish_reason(response) == "length"
     if isinstance(content, str) and content.strip():
+        # Non-stream half of the stream rule: at finish_reason "length" a
+        # content that is the side channel VERBATIM is the chain-of-thought re-emitted, not an
+        # answer. Empty it, exactly as degenerate.guard_stream does with content_is_cot.
+        if truncated and _content_is_side_channel(msg, content):
+            log.info("coalesce: finish=length and content == side channel (%d chars) -- "
+                     "TRUNCATED MID-THINKING, content emptied", len(content.strip()))
+            msg["content"] = ""
+            return _flag_reasoning_starved(response)
         # Has real content -- but it may be reasoning LEAKED INLINE rather than into a
         # side-channel field. Same defect, different shape; see _handle_inline_think.
         return _flag_reasoning_dominant(_handle_inline_think(response, msg, content))
+
+    if truncated:
+        # The budget ran out mid-thinking. Promoting the side channel would deliver the
+        # chain-of-thought AS the answer -- what tests/test_stream_reasoning_promotion.py
+        # (test_truncated_mid_thinking_still_delivers_empty_content) forbids on the stream path.
+        # Empty content + "length" is exempt from the wedge check (degenerate.wedge_reason).
+        # Falls through to the starved report, so a billed-reasoning truncation still carries
+        # _bifrost_reasoning_starved (finish_reason is already "length", so it is not rewritten).
+        log.info("coalesce: finish=length with empty content -- side channel NOT promoted")
+        return _flag_reasoning_starved(response)
 
     for field in REASONING_FIELDS:
         fallback = msg.get(field)
@@ -79,6 +98,30 @@ def coalesce_reasoning_into_content(response: dict) -> dict:
             return response
 
     return _flag_reasoning_starved(response)
+
+
+# Same floor as degenerate.COT_AS_CONTENT_MIN_CHARS (not imported: keep this module leaf-level).
+_COT_AS_CONTENT_MIN_CHARS = 40
+
+
+def _finish_reason(response: dict):
+    try:
+        choice = response["choices"][0]
+    except (KeyError, IndexError, TypeError):
+        return None
+    return choice.get("finish_reason") if isinstance(choice, dict) else None
+
+
+def _content_is_side_channel(msg: dict, content: str) -> bool:
+    """Byte equality with any populated side-channel field, after strip; strict on purpose."""
+    t = content.strip()
+    if len(t) < _COT_AS_CONTENT_MIN_CHARS:
+        return False
+    for field in REASONING_FIELDS:
+        side = msg.get(field)
+        if isinstance(side, str) and side.strip() == t:
+            return True
+    return False
 # Duplicated from backends.ollama.strip_think_blocks rather than imported: that module imports
 # THIS one, so the import would be circular. Kept byte-identical to its pattern on purpose.
 _CLOSED_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
