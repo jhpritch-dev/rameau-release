@@ -391,6 +391,24 @@ async def two_pass_stream(
         yield "data: [DONE]\n\n"
         return
 
+    # v1.2: the cloud breaker. Every other cloud path in main.chat_completions drops its cloud tiers while the
+    # shared breaker is open; this leg did not read it, so an open breaker did not stop a TWO_PASS cloud review.
+    # Refused the same way as the air gap: the draft is delivered as final. Reads the breaker only; the result of
+    # the review call (below) is what feeds it.
+    if review_kind != "local" and not egress_guard.CLOUD_BREAKER.allow_cloud():
+        log.warning(f"CLOUD_BREAKER_BLOCK: path=two_pass cloud review on {review_provider} refused "
+                    f"(breaker {egress_guard.CLOUD_BREAKER.state}); draft delivered unreviewed")
+        yield make_sse_chunk(f"\n\n*Cloud review refused: the cloud breaker is {egress_guard.CLOUD_BREAKER.state}. "
+                             "The draft above is unreviewed.*\n")
+        total_ms = (time.time() - t_start) * 1000
+        log.info(
+            f"COMPLETE: strategy=TWO_PASS band={band.value} "
+            f"draft_tier={local_tier.value} review=CLOUD_BREAKER total={total_ms:.0f}ms"
+        )
+        yield make_sse_chunk("", finish_reason=draft_fr or "stop")
+        yield "data: [DONE]\n\n"
+        return
+
     # --- Separator ---
     yield make_sse_chunk(PASS_SEPARATOR)
     yield make_sse_chunk(f"🔍 **{review_label} Review** ({provider_label}):\n\n")
@@ -464,8 +482,14 @@ async def two_pass_stream(
                 if review_first_token is None:
                     review_first_token = time.time()
                 yield make_sse_chunk(content)
+        if review_kind != "local":
+            egress_guard.CLOUD_BREAKER.record_success()   # v1.2: a cloud review answered
 
     except Exception as e:
+        # v1.2: a cloud failure feeds the shared breaker. A refusal by our own egress gate is a policy decision,
+        # not a cloud failure, so it must not count against the breaker.
+        if review_kind != "local" and not isinstance(e, egress_guard.EgressLeakRefused):
+            egress_guard.CLOUD_BREAKER.record_failure()
         log.error(f"REVIEW: {review_provider} failed ({type(e).__name__}: {e})")
         yield make_sse_chunk(f"\n\n⚠️ *Review failed: {type(e).__name__}. Draft above is unreviewed.*\n")
         # v1.1-rc2 (review NIT): the answer the caller holds is now the unreviewed draft, so it ends
