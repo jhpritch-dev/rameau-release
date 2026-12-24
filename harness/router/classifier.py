@@ -255,11 +255,11 @@ def classify(
 
     # Multi-step indicators, with word boundaries, so "then" does not fire
     # inside "authentication" nor "stage" inside "backstage"/"staged"; "1."/"2."/"3." count
-    # only as a list item (string start or after whitespace, then whitespace), so "1.5",
-    # "HTTP/1.1" and "3.12" do not.
+    # only as a list item (string start, or after whitespace, "*", "(", "[" or "_", and not
+    # followed by a digit), so "1.5", "HTTP/1.1" and "3.12" do not but "**1.** x" and "1.x" do.
     step_patterns = [
         r"\b(?:first|then|next|after that|finally)\b|\bstep \d",
-        r"(?:^|\s)[123]\.(?=\s)",
+        r"(?:^|[\s*(\[_])[123]\.(?!\d)",
         r"\b(?:phases?|stages?)\b|\bpart \d",
     ]
     for pattern in step_patterns:
