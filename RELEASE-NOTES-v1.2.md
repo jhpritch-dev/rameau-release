@@ -43,7 +43,9 @@ Two behaviors change with no new configuration.
   cloud model is scrubbed first: credentials, emails, tailnet and internal hostnames, private and
   CGNAT addresses and the user part of home paths become `<REDACTED:kind>`; counts are logged, values
   are not; `AI_REVIEW_SCRUB=0` turns it off. An empty model answer is a failure (next chain entry, then
-  a failure marker that turns the check red) instead of a header with no body. This is a CI script, not part of the
+  a failure marker file) instead of a header with no body. The script only writes that marker; no
+  workflow in this repository reads it, so a workflow that wants the check to go red must test for the
+  marker itself. This is a CI script, not part of the
   router, and the scrubber is a best-effort filter, not a guarantee.
 - **A docstring fix** in the autopilot module: it no longer says a network policy covers the exec service.
 - **Version** 1.2.0 (`harness/router/version.py` and the image's `main.py`).
