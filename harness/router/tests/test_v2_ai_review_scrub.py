@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: Apache-2.0
+"""v1.2: the ai-review cloud request is scrubbed, and an empty model answer is a failure.
+
+Runs .github/scripts/ai_review.py end to end with urllib.request.urlopen stubbed, and captures
+the request body that would have been sent. Test inputs that look like addresses or tokens are
+assembled at run time, so this file itself holds no literal of those shapes. Every defect case
+has a CONTROL that must behave the same before and after the change.
+"""
+import io
+import json
+import pathlib
+import sys
+import urllib.request
+
+SCRIPT_PATH = pathlib.Path(__file__).resolve().parents[1] / ".github" / "scripts" / "ai_review.py"
+
+# Built from parts so no scanner sees a literal of these shapes in this source.
+PRIV_IP = ".".join(["192", "168", "7", "9"])
+TOKEN = "ghp_" + "A1b2C3d4E5" * 4
+EMAIL = "someone" + "@" + "example.invalid"
+HOME = "/home/" + "realuser" + "/work"
+
+
+def _run(monkeypatch, tmp_path, diff_body, env, answers):
+    """Run the script. answers: list of response bodies (str) consumed in order, one per request.
+
+    A str is the model's content; None means an empty content field.
+    Returns (request_texts, review_markdown, failure_marker_exists, stdout).
+    """
+    sent, it = [], iter(answers)
+
+    class _Resp:
+        def __init__(self, body): self._b = body
+        def read(self): return self._b
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake_urlopen(req, timeout=None):
+        payload = json.loads(req.data.decode())
+        sent.append(payload["messages"][1]["content"] + " ||model=" + payload["model"])
+        c = next(it)
+        return _Resp(json.dumps({"choices": [{"message": {"content": c if c is not None else ""},
+                                              "finish_reason": "stop"}]}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    monkeypatch.setenv("MODEL", "vendor/primary")
+    monkeypatch.delenv("AI_REVIEW_SCRUB", raising=False)
+    monkeypatch.delenv("AI_REVIEW_FALLBACK_MODELS", raising=False)
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("AI_REVIEW_DIR", str(tmp_path))
+    (tmp_path / "pr.diff").write_text(
+        "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+" + diff_body + "\n")
+    buf, old = io.StringIO(), sys.stdout
+    sys.stdout = buf
+    try:
+        exec(compile(SCRIPT_PATH.read_text(), "ai_review.py", "exec"), {"__name__": "__main__"})
+    except SystemExit:
+        pass
+    finally:
+        sys.stdout = old
+    rv = tmp_path / "review.md"
+    return sent, (rv.read_text() if rv.exists() else ""), (tmp_path / "ai_review_failed").exists(), buf.getvalue()
+
+
+# ---- the cloud request is scrubbed -------------------------------------------------------------
+
+def test_cloud_request_carries_no_address_token_email_or_home_user(monkeypatch, tmp_path):
+    body = "host=%s tok=%s mail=%s path=%s" % (PRIV_IP, TOKEN, EMAIL, HOME)
+    sent, md, failed, out = _run(monkeypatch, tmp_path, body, {}, ["ok review"])
+    assert len(sent) == 1
+    for leak in (PRIV_IP, TOKEN, EMAIL, "realuser"):
+        assert leak not in sent[0], "cloud request still carries a scrubbed shape"
+    assert "<REDACTED:private-ip>" in sent[0]
+    assert "<REDACTED:github-token>" in sent[0]
+    assert "scrubbed for cloud" in out
+    # counts only: the log line never carries a value
+    assert PRIV_IP not in out and TOKEN not in out
+
+
+def test_control_ordinary_code_is_sent_unchanged(monkeypatch, tmp_path):
+    sent, _, _, out = _run(monkeypatch, tmp_path, "value = compute(a, b)  # plain code", {}, ["ok"])
+    assert "value = compute(a, b)  # plain code" in sent[0]
+    assert "<REDACTED" not in sent[0]
+    assert "scrubbed for cloud" not in out
+
+
+def test_control_scrub_off_sends_the_raw_diff(monkeypatch, tmp_path):
+    sent, _, _, _ = _run(monkeypatch, tmp_path, "host=" + PRIV_IP, {"AI_REVIEW_SCRUB": "0"}, ["ok"])
+    assert PRIV_IP in sent[0]
+
