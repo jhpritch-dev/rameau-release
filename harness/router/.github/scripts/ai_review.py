@@ -133,16 +133,22 @@ _SCRUB = [
     ('bearer', re.compile(r'(?i)(bearer\s+)[A-Za-z0-9._\-+/=]{16,}')),
     ('assigned-secret', re.compile(
         r'(?i)(\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|'
-        r'control[_-]?token|webhook[_-]?secret)\b\s*[:=]\s*[\'"]?)([^\s\'"#,;{}<>\[\]()]{8,})(?![\[(.\w])')),
+        r'control[_-]?token|webhook[_-]?secret)\b\s*[:=]\s*[\'"]?)([^\s\'"#,;{}<>]{6,})')),
     ('url-credentials', re.compile(r'(?i)(\b[a-z][a-z0-9+.\-]*://)[^\s/:@]+:[^\s/@]+@')),
     ('email', re.compile(r'\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b')),
     ('tailnet-host', re.compile(r'\b[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.ts\.net\b')),
+    ('internal-host', re.compile(r'\b[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.(?:local|lan|internal|home\.arpa)\b(?![\w(])')),
     ('private-ip', re.compile(
         r'\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))'
         r'\.\d{1,3}\.\d{1,3}\b')),
     ('home-path', re.compile(r'(?i)((?:[A-Z]:)?[\\/]+(?:Users|home)[\\/]+)[^\\/\s\'"]+')),
 ]
-_CODE_VALUE = re.compile(r'(?i)^(?:[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+|.*(?:placeholder|example|redacted|changeme|your[_-]).*)$')
+# Kept as code, not a value: a known object prefix (os.environ[, settings.api_key), a call (get_secret(), a bare
+# subscript (cfg[), or a value that is WHOLLY placeholder-shaped. A secret that merely contains such a word is redacted.
+_CODE_VALUE = re.compile(
+    r'(?i)^(?:(?:os|self|settings|config|cfg|conf|args|env|environ|request|app|ctx|creds?|secrets?|vars|params)\.[\w.]*(?:[\[(].*)?'
+    r'|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*[\[(].*'
+    r'|<[^>]*>|\$\{[^}]*\}?|x{4,}|\*{4,}|your[_-][\w-]*|[\w-]*placeholder[\w-]*|changeme|example[\w-]*|redacted)$')
 
 
 def _scrub(text):
@@ -150,6 +156,11 @@ def _scrub(text):
     counts = {}
     for kind, rx in _SCRUB:
         def _rep(m, kind=kind):
+            if kind == 'internal-host':
+                _ls = m.string.rfind('\n', 0, m.start()) + 1
+                if re.search(r'\b(?:from|import)\s+$', m.string[_ls:m.start()]) or \
+                        m.string[m.end():m.end() + 8].startswith(' import'):
+                    return m.group(0)   # a Python 'from ... import' module path, not a host
             if kind == 'assigned-secret' and _CODE_VALUE.match(m.group(2)):
                 return m.group(0)   # a code reference (os.environ, settings.api_key), not a value
             counts[kind] = counts.get(kind, 0) + 1

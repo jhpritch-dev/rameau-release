@@ -19,6 +19,7 @@ PRIV_IP = ".".join(["192", "168", "7", "9"])
 TOKEN = "ghp_" + "A1b2C3d4E5" * 4
 EMAIL = "someone" + "@" + "example.invalid"
 HOME = "/home/" + "realuser" + "/work"
+MODPATH = "from settings" + ".local import X"   # a module path on a reserved suffix, not a host
 
 
 def _run(monkeypatch, tmp_path, diff_body, env, answers):
@@ -114,3 +115,33 @@ def test_control_good_first_answer_is_one_call_no_marker(monkeypatch, tmp_path):
                                {"AI_REVIEW_FALLBACK_MODELS": "vendor/second"}, ["a real review"])
     assert len(sent) == 1 and not failed
     assert "model: vendor/primary" in md
+
+
+# ---- scrubber v2: leaks the first version had --------------------------------------------------
+
+def test_dotted_secret_value_is_redacted(monkeypatch, tmp_path):
+    val = "abc" + ".def" + ".ghi9"
+    sent, _, _, _ = _run(monkeypatch, tmp_path, 'password = "%s"' % val, {}, ["ok"])
+    assert val not in sent[0]
+    assert "<REDACTED:assigned-secret>" in sent[0]
+
+
+def test_secret_that_merely_contains_a_placeholder_word_is_redacted(monkeypatch, tmp_path):
+    val = "k8Zq3example9Vw2"
+    sent, _, _, _ = _run(monkeypatch, tmp_path, "api_key = " + val, {}, ["ok"])
+    assert val not in sent[0]
+
+
+def test_internal_hostname_is_redacted(monkeypatch, tmp_path):
+    host = "box1." + "home" + ".arpa"
+    sent, _, _, _ = _run(monkeypatch, tmp_path, "url = http://%s:8080/x" % host, {}, ["ok"])
+    assert host not in sent[0]
+    assert "<REDACTED:internal-host>" in sent[0]
+
+
+def test_control_code_references_and_module_paths_are_kept(monkeypatch, tmp_path):
+    body = "api_key = settings.api_key ; token = os.environ[NAME] ; " + MODPATH
+    sent, _, _, _ = _run(monkeypatch, tmp_path, body, {}, ["ok"])
+    assert "api_key = settings.api_key" in sent[0]
+    assert "token = os.environ[NAME]" in sent[0]
+    assert MODPATH in sent[0]
