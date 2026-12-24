@@ -90,3 +90,27 @@ def test_control_scrub_off_sends_the_raw_diff(monkeypatch, tmp_path):
     sent, _, _, _ = _run(monkeypatch, tmp_path, "host=" + PRIV_IP, {"AI_REVIEW_SCRUB": "0"}, ["ok"])
     assert PRIV_IP in sent[0]
 
+
+# ---- an empty answer is a failure, not a review ------------------------------------------------
+
+def test_every_entry_empty_is_a_failure_with_a_marker(monkeypatch, tmp_path):
+    sent, md, failed, _ = _run(monkeypatch, tmp_path, "x = 1",
+                               {"AI_REVIEW_FALLBACK_MODELS": "vendor/second"}, [None, None])
+    assert len(sent) == 2
+    assert failed, "no failure marker: the check would be green with an empty review"
+    assert "request failed" in md and "empty content" in md
+
+
+def test_empty_then_good_falls_through_to_the_next_entry(monkeypatch, tmp_path):
+    sent, md, failed, _ = _run(monkeypatch, tmp_path, "x = 1",
+                               {"AI_REVIEW_FALLBACK_MODELS": "vendor/second"}, [None, "a real review"])
+    assert [s.rsplit("||model=", 1)[1] for s in sent] == ["vendor/primary", "vendor/second"]
+    assert not failed
+    assert "model: vendor/second" in md and "a real review" in md
+
+
+def test_control_good_first_answer_is_one_call_no_marker(monkeypatch, tmp_path):
+    sent, md, failed, _ = _run(monkeypatch, tmp_path, "x = 1",
+                               {"AI_REVIEW_FALLBACK_MODELS": "vendor/second"}, ["a real review"])
+    assert len(sent) == 1 and not failed
+    assert "model: vendor/primary" in md

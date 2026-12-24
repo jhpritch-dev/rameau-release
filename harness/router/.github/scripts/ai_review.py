@@ -166,6 +166,10 @@ if _scrub_counts:
     print('ai-review: scrubbed for cloud: %s' % ', '.join('%s=%d' % kv for kv in sorted(_scrub_counts.items())))
 
 
+class _Empty(Exception):
+    """The model answered 200 with no content. Retryable: the next entry may answer."""
+
+
 def _ask(model):
     """POST the review request. Returns (review_text, None) or (None, exception)."""
     payload = json.dumps({
@@ -187,7 +191,11 @@ def _ask(model):
     try:
         with urllib.request.urlopen(req, timeout=180) as r:
             d = json.loads(r.read().decode('utf-8'))
-        return d["choices"][0]["message"]["content"], None
+        _c = d["choices"][0]
+        text = (_c.get("message") or {}).get("content") or ""
+        if not text.strip():
+            return None, _Empty("empty content (finish_reason=%s)" % _c.get("finish_reason"))
+        return text, None
     except Exception as e:  # noqa: BLE001 -- the caller decides what is retryable
         return None, e
 
