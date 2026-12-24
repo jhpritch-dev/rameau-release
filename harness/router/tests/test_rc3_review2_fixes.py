@@ -198,7 +198,7 @@ def test_x_tier_override_3_gemini_is_tier_retired(rig):
 def test_root_reports_the_app_version():
     testclient = pytest.importorskip("fastapi.testclient")
     body = testclient.TestClient(main.app).get("/").json()
-    assert body["version"] == main.app.version == "1.1.0"
+    assert body["version"] == main.app.version == "1.2.0"
 
 
 def test_test_telemetry_is_written_outside_the_checkout():

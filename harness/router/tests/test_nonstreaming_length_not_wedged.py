@@ -191,13 +191,20 @@ def test_nonstreamed_repetition_with_length_is_still_refused(monkeypatch):
                                         finish="length"))
 
 
-def test_nonstreamed_thinking_is_promoted_before_the_exemption_is_reached(monkeypatch):
-    """ORDER MATTERS. coalesce_reasoning_into_content runs BEFORE the wedge check, so a thinking
-    model whose output landed in the side channel gets PROMOTED and delivered as content -- the
-    exemption never fires and the caller still gets the text. Asserting this keeps the fix from
-    being read as "empty responses are fine now"."""
+def test_nonstreamed_thinking_at_length_is_not_promoted_and_the_exemption_delivers_it(monkeypatch):
+    """INVERTED in v1.2 (non-stream length parity). This was
+    test_nonstreamed_thinking_is_promoted_before_the_exemption_is_reached, which asserted that a
+    side channel cut at finish_reason "length" is PROMOTED into content. That delivered the
+    chain-of-thought as the answer at stream=False while the stream path
+    (test_stream_reasoning_promotion.py::test_truncated_mid_thinking_still_delivers_
+    empty_content) delivers empty content. Now both paths agree: at "length" the side channel is
+    NOT promoted, content stays empty, finish_reason stays "length", and the empty-body exemption
+    delivers it rather than raising. ORDER still matters: the coalescer runs BEFORE the wedge check,
+    and a reply that STOPPED is still promoted (tests/test_nonstream_reasoning_length.py)."""
     got = _run_request(monkeypatch, _resp(
         {"role": "assistant", "content": "", "reasoning_content": "the actual answer"},
         finish="length"))
-    assert got["choices"][0]["message"]["content"] == "the actual answer", got
-    assert got.get("_bifrost_reasoning_promoted") is True, got
+    assert got["choices"][0]["message"]["content"] == "", got
+    assert got["choices"][0]["finish_reason"] == "length", got
+    assert not got.get("_bifrost_reasoning_promoted"), got
+    assert got["usage"]["completion_tokens"] == 53, got

@@ -1,5 +1,5 @@
 {
- "_doc": "Doc-claim registry. Each sentence of README.md, RELEASE-NOTES-v1.1.md or SECURITY.md that carries an absolute word or makes an egress claim, with the tests that prove it. Checked by tools/check_claims.py (CI). Edit the text here when the doc sentence changes.",
+ "_doc": "Doc-claim registry. Each sentence of README.md, RELEASE-NOTES-v1.1.md, RELEASE-NOTES-v1.2.md or SECURITY.md that carries an absolute word or makes an egress claim, with the tests that prove it. Checked by tools/check_claims.py (CI). Edit the text here when the doc sentence changes.",
  "claims": [
   {
    "id": "G-LOCAL-1",

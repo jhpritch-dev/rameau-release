@@ -472,7 +472,7 @@ line = [l for l in m.splitlines() if l.startswith("bifrost_router_info{")]
 print(json.dumps({"const": main.ROUTER_VERSION, "app": main.app.version, "root": root, "info": line}))
 ''')
     v = out["const"]
-    assert v == "1.1.0" and out["app"] == v and out["root"] == v
+    assert v == "1.2.0" and out["app"] == v and out["root"] == v
     assert len(out["info"]) == 1 and ('version="%s"' % v) in out["info"][0], out["info"]
 
 

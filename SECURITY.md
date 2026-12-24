@@ -16,7 +16,8 @@ realistic timeline is stated rather than an aspirational one.
 
 | version | supported |
 |---|---|
-| 1.1.x | yes |
+| 1.2.x | yes |
+| 1.1.x | no (upgrade to 1.2.x) |
 | anything older (untagged `main` checkouts) | no |
 
 v1.1.0 is the first tagged release. The most recent minor version is the only supported one.

@@ -24,7 +24,7 @@ from typing import AsyncIterator
 
 # The ONE place the router's version is written. FastAPI's OpenAPI version, GET / and the
 # Prometheus bifrost_router_info label all read it (v1.1-rc2, review SF6: /metrics still said 1.0.0).
-ROUTER_VERSION = "1.1.0"
+ROUTER_VERSION = "1.2.0"
 
 # Ensure project root is on sys.path (uvicorn subprocess may not inherit it)
 _project_root = str(Path(__file__).parent)

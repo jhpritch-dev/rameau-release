@@ -98,4 +98,4 @@ import main, config
 src = open(config.__file__, encoding="utf-8").read()
 print(json.dumps({"v": main.app.version, "lan": "192.168" in src}))
 ''')
-    assert out == {"v": "1.1.0", "lan": False}
+    assert out == {"v": "1.2.0", "lan": False}

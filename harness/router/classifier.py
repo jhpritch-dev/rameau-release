@@ -112,12 +112,15 @@ def detect_explicit_web_search(prompt: str) -> bool:
 # KB intent detection (v106) -- bypasses TRIVIAL/MODERATE band gate for RAG
 # ---------------------------------------------------------------------------
 
+# The "what does (our|the) ... say" arm needs a word boundary after
+# (our|the) and before say -- without them it fired on "what does theory say" and
+# "what does the essay mean".
 _KB_DOC_REFERENCE = re.compile(
     r'\b(based on (our|the|your)|according to (our|the)|'
     r'in (our|the) (document|knowledge|kb|database|corpus|repo|codebase)|'
     r'from (our|the) (knowledge base|documents|files|inhouse|pk)|'
     r'using (our|the) (docs|knowledge|context)|'
-    r'what does (our|the).{0,30}say|'
+    r'what does (our|the)\b.{0,30}\bsay|'
     r'summarize (our|the|this))\b',
     re.IGNORECASE,
 )
@@ -238,7 +241,7 @@ def classify(
     elif code_blocks >= 2:
         scores["MODERATE"] += 1.0
 
-    # Question marks -- simple questions tend to be lower complexity
+    # Question marks -- a short prompt with NO "?" and no higher-band score leans TRIVIAL (autocomplete)
     questions = prompt.count("?")
     if questions == 0 and token_estimate < 50:
         # Very short, no question -- likely autocomplete/fill
@@ -250,11 +253,14 @@ def classify(
             scores["TRIVIAL"] += 1.5
             reasons.append("no question, very short, no keywords -> likely autocomplete")
 
-    # Multi-step indicators
+    # Multi-step indicators, with word boundaries, so "then" does not fire
+    # inside "authentication" nor "stage" inside "backstage"/"staged"; "1."/"2."/"3." count
+    # only as a list item (string start, or after whitespace, "*", "(", "[" or "_", and not
+    # followed by a digit), so "1.5", "HTTP/1.1" and "3.12" do not but "**1.** x" and "1.x" do.
     step_patterns = [
-        r"(?:first|then|next|after that|finally|step \d)",
-        r"(?:1\.|2\.|3\.)",
-        r"(?:phase|stage|part \d)",
+        r"\b(?:first|then|next|after that|finally)\b|\bstep \d+\b",
+        r"(?:^|[\s*(\[]|(?<![a-z0-9])_)[123]\.(?!\d)",
+        r"\b(?:phases?|stages?)\b|\bpart \d+\b",
     ]
     for pattern in step_patterns:
         if re.search(pattern, prompt_lower):
@@ -346,6 +352,10 @@ async def classify_with_npu(
             "npu_latency_ms": None,
             "fallback_reason": None,
             "agreed": None,
+            # The docstring's three keys, None because the NPU was not asked.
+            "rule_signals": None,
+            "npu_reason": None,
+            "npu_conf_source": None,
         }
 
     # 2026-10-13: a valid X-Complexity-Hint is the caller's explicit band -- classify() honors it
@@ -362,6 +372,10 @@ async def classify_with_npu(
             "npu_latency_ms": None,
             "fallback_reason": None,
             "agreed": None,
+            # As on the off return above -- the NPU was not asked.
+            "rule_signals": None,
+            "npu_reason": None,
+            "npu_conf_source": None,
         }
 
     npu_pred = None
@@ -449,12 +463,7 @@ async def classify_with_npu(
             "agreed": agreed,
         }
 
-    # NPU wins.
-    # FLEET-HYGIENE-SWEEP Item C (2026-05-23): preserve rule_result.hint_override
-    # so the NPU-wins branch doesn't drop the X-Complexity-Hint signal. Prior
-    # behavior defaulted hint_override=False here, making the flag unreliable on
-    # high-confidence NPU paths (see v120 SHADOW_GUARD workaround at
-    # main.py:1407 which checks both the flag AND the raw hint arg to compensate).
+    # NPU wins. Hinted requests never get here: since 2026-10-13 they return earlier (off, hint, shadow).
     final = ClassificationResult(
         band=ComplexityBand(npu_pred),
         confidence=npu_conf,

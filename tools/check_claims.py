@@ -24,7 +24,7 @@ THE RULE.
     must be registered wherever it appears; inside a guarantees section so must any sentence with an egress verb and
     subject. An absolute word outside a guarantees section passes only inside a registered claim.
 
-SCOPE: README.md, RELEASE-NOTES-v1.1.md and SECURITY.md, each WHOLE (rc12 read only the README's privacy section).
+SCOPE: README.md, RELEASE-NOTES-v1.1.md, RELEASE-NOTES-v1.2.md and SECURITY.md, each WHOLE (rc12 read only the README's privacy section).
 Fenced code blocks are skipped; a paragraph break and each table row end a sentence. Whitespace is normalised;
 markdown emphasis is kept.
 
@@ -59,7 +59,7 @@ EGRESS_V = re.compile(r"(?i)\b(?:leaves?|leaving|left the machine|sent|reach(?:e
                       r"|egress(?:es)?)\b")
 EGRESS_S = re.compile(r"(?i)\b(?:requests?|prompts?|credentials?|secrets?|passwords?|data|traffic|connections?"
                       r"|payloads?|traces?)\b")
-DOCS = ("README.md", "RELEASE-NOTES-v1.1.md", "SECURITY.md")
+DOCS = ("README.md", "RELEASE-NOTES-v1.1.md", "RELEASE-NOTES-v1.2.md", "SECURITY.md")
 GUARANTEES = {
     "README.md": ("#### What is guaranteed, and what is detection", " #### "),
     "RELEASE-NOTES-v1.1.md": ("**What is guaranteed, and what is detection.**", "**The failure it addresses.**"),
