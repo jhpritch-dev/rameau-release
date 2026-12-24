@@ -102,6 +102,19 @@ def test_a_cloud_success_closes_a_half_open_breaker(two_pass):
     assert brk.state == "closed"
 
 
+def test_an_empty_cloud_answer_does_not_close_a_half_open_breaker(two_pass):
+    brk, _, mp = two_pass
+    brk.cooldown_s = 0.0
+    _open(brk)
+
+    async def empty(*a, **kw):
+        return _sse_gen("")
+
+    mp.setattr(strategies, "openai_compat_chat_completion", empty)
+    _run()
+    assert brk.state != "closed", "an empty cloud answer closed the breaker"
+
+
 def test_control_local_review_ignores_the_breaker(two_pass):
     brk, cloud, mp = two_pass
     mp.setattr(strategies, "get_review_target",

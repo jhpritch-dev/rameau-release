@@ -482,8 +482,10 @@ async def two_pass_stream(
                 if review_first_token is None:
                     review_first_token = time.time()
                 yield make_sse_chunk(content)
-        if review_kind != "local":
-            egress_guard.CLOUD_BREAKER.record_success()   # v1.2: a cloud review answered
+        if review_kind != "local" and review_first_token is not None:
+            # v1.2: a cloud review answered. An answer with no content is not a success, so it never closes
+            # a half-open breaker.
+            egress_guard.CLOUD_BREAKER.record_success()
 
     except Exception as e:
         # v1.2: a cloud failure feeds the shared breaker. A refusal by our own egress gate is a policy decision,
