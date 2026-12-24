@@ -390,7 +390,7 @@ def test_main_passes_the_hold_into_the_tool_loop():
 # ---------------------------------------------------------------------------------------------------
 def test_one_version_constant():
     import version
-    assert main.app.version == version.ROUTER_VERSION == "1.1.0"
+    assert main.app.version == version.ROUTER_VERSION == "1.2.0"
     assert main.BIFROST_AGENT_CARD["version"] == version.ROUTER_VERSION
     import anthropic_adapter
     assert anthropic_adapter.app.version == version.ROUTER_VERSION
