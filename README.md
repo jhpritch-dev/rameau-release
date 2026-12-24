@@ -788,11 +788,12 @@ token-limit stop and `stop` otherwise.
 v1.2.0 adds no feature and no configuration. Two behaviors change; the full list is in
 [RELEASE-NOTES-v1.2.md](RELEASE-NOTES-v1.2.md).
 
-1. **Classifier banding.** The multi-step indicators match whole words and list items only, in both
+1. **Classifier banding.** The multi-step indicators match whole words and list items, in both
    trees. `then` no longer scores inside "authentication", `stage` inside "backstage", and `1.`, `2.`,
    `3.` no longer score inside "HTTP/1.1", "1.5" or "3.12". A prompt that contained one of those
    can land in a lower band, and so on a different tier, than under v1.1 (fewer COMPLEX). If you
-   pinned a band for a prompt shape, re-check it.
+   pinned a band for a prompt shape, re-check it. The looser matches that remain (for example
+   "Python 3.x" and a sentence that ends in "2.") are listed in the release notes.
 2. **An empty non-streaming reply at `length`** (published source). A non-streaming reply that stops at
    `finish_reason: "length"` while the model was still reasoning now has empty `content`; v1.1 put the
    reasoning side channel there. The streaming path already behaved this way. Raise `max_tokens` or

@@ -10,13 +10,16 @@ v1.1.0, so the matching of the masking and the hold is the same as in v1.1.
 
 Two behaviors change with no new configuration.
 
-1. **Classifier banding.** The multi-step indicators now match whole words and list items only
+1. **Classifier banding.** The multi-step indicators now match whole words and list items
    (both the published source and the image). Before, `then` matched inside "authentication",
    `stage` inside "backstage" and "staged", and `1.`, `2.`, `3.` inside "HTTP/1.1", "1.5" or "3.12", so
    a one-line question could score as multi-step and band higher than it should. After, those
    substrings no longer score. A prompt that contained one of them can now land in a lower band
    (fewer COMPLEX), and so on a different tier, than under v1.1. A prompt that really lists steps
-   (`first ... then ...`, a numbered list) scores as before. The "what does the ... say"
+   (`first ... then ...`, a numbered list) scores as before. Looser matches that remain, by design: a
+   `1.`, `2.` or `3.` followed by a letter (as in "Python 3.x") or ending a sentence ("set it to 2.") still
+   counts as a list item; `step` and `part` count before a whole number ("step 2") and not before
+   "2fa" or "3d"; and `_1.` counts where the underscore starts a word, not inside `file_1.txt`. The "what does the ... say"
    knowledge-base pattern also needs word boundaries now ("what does theory say" no longer matches).
    If you pinned a band for a prompt shape, re-check it.
 2. **An empty non-streaming reply at `length`.** In the published source, when a non-streaming
@@ -46,7 +49,10 @@ Two behaviors change with no new configuration.
   a failure marker file) instead of a header with no body. The script only writes that marker; no
   workflow in this repository reads it, so a workflow that wants the check to go red must test for the
   marker itself. This is a CI script, not part of the
-  router, and the scrubber is a best-effort filter, not a guarantee.
+  router, and the scrubber is a best-effort filter, not a guarantee. Shapes it does not catch:
+  camelCase keys (`clientSecret`, `dbPassword`), subscript and call assignments
+  (`env["X"] = "..."`, `add_header("Authorization", "Basic ...")`) and type-annotated assignments
+  (`DB_PASSWORD: str = "..."`).
 - **A docstring fix** in the autopilot module: it no longer says a network policy covers the exec service.
 - **Version** 1.2.0 (`harness/router/version.py` and the image's `main.py`).
 
