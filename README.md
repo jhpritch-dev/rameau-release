@@ -5,14 +5,15 @@ in front of several locally hosted models of different sizes, classifies each in
 request, and routes it to the smallest tier that can answer it -- falling through a cascade
 when a tier is unavailable.
 
-**Status: v1.1.0 is the first tagged release.** There was no tagged 1.0: "v1.0" in these
+**Status: v1.2.0 follows v1.1.0, the first tagged release.** There was no tagged 1.0: "v1.0" in these
 documents means the untagged `main` before v1.1, and "v0.1" names the assembly scope in
 RELEASE-SCOPE.md that the source landed under. Three build contexts exist --
 `services/router/` (32 tracked files, 21 of them outside its test directory, which is
 dockerignored), `services/portal/` (28) and `services/shell-mcp/` (2) -- alongside the test
 harness under `harness/`. See [RELEASE-SCOPE.md](RELEASE-SCOPE.md) for what that scope does
 and does not contain, and why the repository was assembled in this order, and
-[RELEASE-NOTES-v1.1.md](RELEASE-NOTES-v1.1.md) for what v1.1.0 adds and changes.
+[RELEASE-NOTES-v1.1.md](RELEASE-NOTES-v1.1.md) for what v1.1.0 adds and changes and
+[RELEASE-NOTES-v1.2.md](RELEASE-NOTES-v1.2.md) for v1.2.0.
 
 **All three images build.** CI's `images` job builds them with `docker compose build` on each
 push and pull request.
@@ -781,6 +782,25 @@ On the native path a message whose `content` is a list of parts is converted to 
 (text parts joined, `data:` URL images passed as `images`; an image given by remote URL is
 dropped, since ollama cannot fetch it), and `finish_reason` is `length` when ollama reports a
 token-limit stop and `stop` otherwise.
+
+### Upgrading from 1.1
+
+v1.2.0 adds no feature and no configuration. Two behaviors change; the full list is in
+[RELEASE-NOTES-v1.2.md](RELEASE-NOTES-v1.2.md).
+
+1. **Classifier banding.** The multi-step indicators match whole words and list items only, in both
+   trees. `then` no longer scores inside "authentication", `stage` inside "backstage", and `1.`, `2.`,
+   `3.` no longer score inside "HTTP/1.1", "1.5" or "3.12". A prompt that contained one of those
+   can land in a lower band, and so on a different tier, than under v1.1 (fewer COMPLEX). If you
+   pinned a band for a prompt shape, re-check it.
+2. **An empty non-streaming reply at `length`** (published source). A non-streaming reply that stops at
+   `finish_reason: "length"` while the model was still reasoning now has empty `content`; v1.1 put the
+   reasoning side channel there. The streaming path already behaved this way. Raise `max_tokens` or
+   read `finish_reason`.
+
+The TWO_PASS cloud review now also refuses while the shared cloud breaker is open and feeds the breaker
+with its result; the privacy filter, the egress shapes and the offline guard are unchanged from v1.1.0.
+The Known misses above are v1.1's, unchanged.
 
 ### Upgrading from an untagged `main` checkout (pre-1.1)
 
